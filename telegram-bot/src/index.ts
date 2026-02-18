@@ -111,9 +111,9 @@ bot.command('echo', (ctx) => {
   }
 });
 
-// Handler for text messages - només en xats privats
+// Handler for text messages - only in private chats
 bot.on(message('text'), (ctx) => {
-  // Només respondre en xats privats per no ser invasiu en grups
+  // Only respond in private chats to avoid being invasive in groups
   if (ctx.chat.type === 'private') {
     ctx.reply(`Received: ${ctx.message.text}`);
   }
