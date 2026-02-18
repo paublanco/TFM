@@ -20,6 +20,7 @@
   "author": "Pau Blanco",
   "license": "MIT",
   "dependencies": {
+    "@google/generative-ai": "^0.24.1",
     "dotenv": "^16.4.5",
     "telegraf": "^4.16.1",
     "winston": "^3.19.0",

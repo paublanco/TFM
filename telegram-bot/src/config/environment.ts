@@ -5,6 +5,8 @@ dotenv.config();
 
 const envSchema = z.object({
   TELEGRAM_BOT_TOKEN: z.string().min(1, 'TELEGRAM_BOT_TOKEN is required'),
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.enum(['gemini-pro', 'gemini-2.5-flash']).default('gemini-2.5-flash'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   DATA_DIR: z.string().default('./data')

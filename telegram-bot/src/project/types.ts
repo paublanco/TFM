@@ -12,11 +12,22 @@ export interface ProjectsIndex {
  */
 export interface ProjectData {
   id: number;
-  users: Array<UserData>;
+  users: Array<ProjectUserData>;
 }
 
 /**
- * Interface for user data
+ * Interface for user data stored in JSON files (with ISO date strings)
+ */
+export interface ProjectUserData {
+  id: number;
+  username?: string;
+  first_name: string;
+  last_name?: string;
+  last_seen: string; // ISO date string
+}
+
+/**
+ * Interface for user data in memory (with Date objects)
  */
 export interface UserData {
   id: number;

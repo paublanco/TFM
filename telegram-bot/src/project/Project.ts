@@ -1,5 +1,7 @@
 import { Context } from 'telegraf';
 import { logger } from '../config/logger';
+import { env } from '../config/environment';
+import { Gemini } from '../llm/Gemini';
 import { PersistenceService } from './PersistenceService';
 import { UserData, ProjectData } from './types';
 
@@ -10,9 +12,20 @@ export class Project {
   // Instance properties
   private chatId: number;
   private activeUsers = new Map<number, UserData>();
+  private llm: Gemini | null = null;
 
   private constructor(chatId: number) {
     this.chatId = chatId;
+    
+    // Initialize Gemini LLM if API key is provided
+    if (env.GEMINI_API_KEY) {
+      this.llm = new Gemini({
+        apiKey: env.GEMINI_API_KEY,
+        model: env.GEMINI_MODEL,
+        systemPrompt: 'You are a helpful assistant in a Telegram group. Your name is @@tfm_pau_bot'
+      });
+      logger.debug('Gemini LLM initialized for project', { chatId });
+    }
     
     // Register this project instance globally
     Project.chatIdProjects.set(chatId, this);
@@ -86,7 +99,10 @@ export class Project {
     const projectData: ProjectData = {
       id: this.chatId,
       users: Array.from(this.activeUsers.values()).map(user => ({
-        ...user,
+        id: user.id,
+        username: user.username,
+        first_name: user.first_name,
+        last_name: user.last_name,
         last_seen: user.last_seen.toISOString()
       }))
     };
@@ -151,7 +167,19 @@ export class Project {
     });
     
     // Respond to mentions
-    await ctx.reply(`You mentioned me! You said: ${text}`);
+    await ctx.sendMessage("I'm working on providing you a suitable answer");
+    setTimeout(() => {
+      const chatId = ctx.chat?.id;
+      const messageId = ctx.message?.message_id;
+      if (chatId !== undefined && messageId !== undefined) {
+        this.llm?.ask(text).then(response => {
+          ctx.telegram.sendMessage(chatId, `${response.content}`, {
+            reply_parameters: { message_id: messageId }
+          });
+        });
+      }
+    }, 5000);
+      
   }
 
   /**
@@ -259,5 +287,25 @@ Available commands:
       .join('\n');
     
     await ctx.reply(`Active users (${this.activeUsers.size}):\n${userList}`);
+  }
+
+  /**
+   * Get the LLM instance for this project
+   */
+  getLLM(): Gemini | null {
+    return this.llm;
+  }
+
+  /**
+   * Set a new system prompt for the project's LLM
+   */
+  setLLMSystemPrompt(systemPrompt: string): void {
+    if (this.llm) {
+      this.llm['systemPrompt'] = systemPrompt;
+      logger.debug('LLM system prompt updated for project', { 
+        chatId: this.chatId,
+        promptLength: systemPrompt.length 
+      });
+    }
   }
 }
