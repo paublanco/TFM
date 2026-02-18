@@ -28,6 +28,30 @@ cp .env.example .env
 TELEGRAM_BOT_TOKEN=tu_token_aqui
 ```
 
+## Variables d'Entorn
+
+El bot utilitza les següents variables d'entorn:
+
+- `TELEGRAM_BOT_TOKEN` (obligatori): Token del bot de Telegram
+- `LOG_LEVEL` (opcional): Nivell de logging (debug, info, warn, error). Per defecte: info
+- `NODE_ENV` (opcional): Entorn d'execució (development, production, test). Per defecte: development
+
+### Desenvolupament
+
+Per veure tots els logs durant el desenvolupament:
+
+```bash
+LOG_LEVEL=debug npm run dev
+```
+
+### Producció
+
+En producció, usa nivell info o warn per reduir el soroll:
+
+```bash
+LOG_LEVEL=info npm start
+```
+
 ## Uso
 
 ### Modo desarrollo (con ts-node):
@@ -59,20 +83,26 @@ npm run watch
 - `/start` - Iniciar el bot
 - `/help` - Ver comandos disponibles
 - `/echo <texto>` - Repetir el texto enviado
-- Enviar mensajes de texto - El bot repetirá lo que le envíes
+- `/count` - Contar miembros totales del grupo (requiere permisos de administrador)
+- `/admins` - Listar administradores del grupo
+- `/active` - Listar usuarios activos rastreados
+- Enviar mensajes de texto - El bot repetirá lo que le envíes (solo en chats privados)
 
 ## Estructura del Proyecto
 
 ```
 telegram-bot/
 ├── src/
-│   └── index.ts          # Código principal del bot
-├── dist/                 # Código compilado (generado)
-├── package.json          # Dependencias del proyecto
-├── tsconfig.json         # Configuración de TypeScript
-├── .env.example          # Variables de entorno (plantilla)
-├── .gitignore            # Archivos a ignorar en git
-└── README.md             # Este archivo
+│   ├── config/
+│   │   ├── environment.ts    # Validación de variables de entorno con Zod
+│   │   └── logger.ts         # Configuración de Winston logger
+│   └── index.ts              # Código principal del bot
+├── dist/                     # Código compilado (generado)
+├── package.json              # Dependencias del proyecto
+├── tsconfig.json             # Configuración de TypeScript
+├── .env.example              # Variables de entorno (plantilla)
+├── .gitignore                # Archivos a ignorar en git
+└── README.md                 # Este archivo
 ```
 
 ## Próximos Pasos

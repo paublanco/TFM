@@ -1,26 +1,23 @@
 import { Telegraf } from 'telegraf';
 import { message } from 'telegraf/filters';
-import * as dotenv from 'dotenv';
+import { env } from './config/environment';
+import { logger } from './config/logger';
 
-// Load environment variables
-dotenv.config();
+const bot = new Telegraf(env.TELEGRAM_BOT_TOKEN);
 
-const token = process.env.TELEGRAM_BOT_TOKEN;
-
-if (!token) {
-  throw new Error('TELEGRAM_BOT_TOKEN is not defined in .env');
-}
-
-const bot = new Telegraf(token);
-
-// Store active users (in memory - use a database in production)
+// Store active users (in memory - NOT suitable for production)
+// TODO: Implement database persistence (PostgreSQL, MongoDB, or SQLite)
+// for production deployments to survive restarts and scale horizontally
 const activeUsers = new Map<number, { id: number; username?: string; first_name: string; last_name?: string; last_seen: Date }>();
 
 // Log all updates to debug
 bot.use((ctx, next) => {
-  console.log("*************************************")
-  console.log('Received update:', JSON.stringify(ctx.update, null, 2));
-  console.log("#####################################")
+  logger.debug('Received update', { 
+    type: ctx.updateType,
+    userId: ctx.from?.id,
+    chatId: ctx.chat?.id,
+    content: ctx.message ? ctx.message.text : JSON.stringify(ctx.update) // Log message text if available, otherwise log the whole update
+  });
 
   // Track active users from any message
   if (ctx.from) {
@@ -57,11 +54,18 @@ Available commands:
 // /count command - Count members (requires admin)
 bot.command('count', async (ctx) => {
   try {
+    // Note: getChatMembersCount is deprecated in Telegram Bot API in favor of getChatMemberCount
+    // However, Telegraf 4.16.x still uses the old method name. Will update when Telegraf updates.
     const count = await ctx.getChatMembersCount();
     ctx.reply(`Total members in this group: ${count}`);
   } catch (error) {
-    ctx.reply('Error: I need to be an administrator to count members.');
-    console.error(error);
+    logger.error('Failed to count members', { 
+      error: error instanceof Error ? error.message : String(error),
+      chatId: ctx.chat?.id,
+      userId: ctx.from?.id
+    });
+    
+    ctx.reply('Error: I need to be an administrator to count members or this command only works in groups.');
   }
 });
 
@@ -75,8 +79,12 @@ bot.command('admins', async (ctx) => {
     }).join('\n');
     ctx.reply(`Group administrators:\n${adminList}`);
   } catch (error) {
+    logger.error('Failed to get administrators', {
+      error: error instanceof Error ? error.message : String(error),
+      chatId: ctx.chat?.id,
+      userId: ctx.from?.id
+    });
     ctx.reply('Error: This command only works in groups.');
-    console.error(error);
   }
 });
 
@@ -104,9 +112,12 @@ bot.command('echo', (ctx) => {
   }
 });
 
-// Handler for text messages
+// Handler for text messages - only in private chats
 bot.on(message('text'), (ctx) => {
-  ctx.reply(`Received: ${ctx.message.text}`);
+  // Only respond in private chats to avoid being invasive in groups
+  if (ctx.chat.type === 'private') {
+    ctx.reply(`Received: ${ctx.message.text}`);
+  }
 });
 
 // Start the bot
@@ -116,4 +127,4 @@ bot.launch();
 process.once('SIGINT', () => bot.stop('SIGINT'));
 process.once('SIGTERM', () => bot.stop('SIGTERM'));
 
-console.log('Bot started successfully');
+logger.info('Bot started successfully');
