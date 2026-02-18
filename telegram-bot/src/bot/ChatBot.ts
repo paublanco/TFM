@@ -38,7 +38,7 @@ export class ChatBot {
 
       // Handle group chats
       const chatId = ctx.chat.id;
-      const project = Project.getProject(chatId);
+      const project = await Project.getProject(chatId);
 
       // Check if it's a command
       if (text.startsWith('/')) {

@@ -1,11 +1,15 @@
 import { env } from './config/environment';
 import { logger } from './config/logger';
 import { ChatBot } from './bot/ChatBot';
+import { Project } from './project/Project';
 
 // Create and start bots
 const bots: ChatBot[] = [];
 
 async function startBots() {
+  // Initialize projects from disk
+  await Project.initialize();
+  
   // Create the main bot
   const mainBot = new ChatBot(env.TELEGRAM_BOT_TOKEN);
   bots.push(mainBot);

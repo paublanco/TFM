@@ -1,5 +1,7 @@
 import { Context } from 'telegraf';
 import { logger } from '../config/logger';
+import { PersistenceService } from './PersistenceService';
+import { UserData, ProjectData } from './types';
 
 export class Project {
   // Global configuration: chatId mapping shared across all bots
@@ -7,15 +9,9 @@ export class Project {
   
   // Instance properties
   private chatId: number;
-  private activeUsers = new Map<number, { 
-    id: number; 
-    username?: string; 
-    first_name: string; 
-    last_name?: string; 
-    last_seen: Date 
-  }>();
+  private activeUsers = new Map<number, UserData>();
 
-  constructor(chatId: number) {
+  private constructor(chatId: number) {
     this.chatId = chatId;
     
     // Register this project instance globally
@@ -24,26 +20,106 @@ export class Project {
     logger.info('Project created', { chatId });
   }
 
-  static getProject(chatId: number): Project {
+  /**
+   * Initialize all projects from disk
+   * Should be called at application startup
+   */
+  static async initialize(): Promise<void> {
+    logger.info('Initializing projects from disk...');
+    
+    await PersistenceService.initialize();
+    const index = await PersistenceService.loadProjectsIndex();
+    
+    for (const projectRef of index.projects) {
+      const projectData = await PersistenceService.loadProjectData(projectRef.id);
+      if (projectData) {
+        const project = new Project(projectData.id);
+        
+        // Load users
+        for (const user of projectData.users) {
+          project.activeUsers.set(user.id, {
+            ...user,
+            last_seen: new Date(user.last_seen)
+          });
+        }
+        
+        logger.info('Loaded project from disk', { 
+          projectId: projectData.id, 
+          userCount: projectData.users.length 
+        });
+      }
+    }
+    
+    logger.info('Projects initialized', { count: Project.chatIdProjects.size });
+  }
+
+  static async getProject(chatId: number): Promise<Project> {
     let project = Project.chatIdProjects.get(chatId);
     if (!project) {
       project = new Project(chatId);
+      
+      // Try to load from disk
+      const projectData = await PersistenceService.loadProjectData(chatId);
+      if (projectData) {
+        // Load users from disk
+        for (const user of projectData.users) {
+          project.activeUsers.set(user.id, {
+            ...user,
+            last_seen: new Date(user.last_seen)
+          });
+        }
+        logger.info('Loaded existing project', { chatId, userCount: projectData.users.length });
+      } else {
+        // New project - add to index and save
+        await PersistenceService.addProjectToIndex(chatId);
+        await project.save();
+        logger.info('Created new project', { chatId });
+      }
     }
     return project;
   }
 
   /**
+   * Save the project data to disk
+   */
+  private async save(): Promise<void> {
+    const projectData: ProjectData = {
+      id: this.chatId,
+      users: Array.from(this.activeUsers.values()).map(user => ({
+        ...user,
+        last_seen: user.last_seen.toISOString()
+      }))
+    };
+    
+    await PersistenceService.saveProjectData(projectData);
+  }
+
+  /**
    * Track user activity
    */
-  private trackUser(ctx: Context): void {
+  private async trackUser(ctx: Context): Promise<void> {
     if (ctx.from) {
-      this.activeUsers.set(ctx.from.id, {
+      const userId = ctx.from.id;
+      const existingUser = this.activeUsers.get(userId);
+      
+      const userData: UserData = {
         id: ctx.from.id,
         username: ctx.from.username,
         first_name: ctx.from.first_name,
         last_name: ctx.from.last_name,
         last_seen: new Date()
-      });
+      };
+      
+      this.activeUsers.set(userId, userData);
+      
+      // Save if user is new or data has changed
+      if (!existingUser || 
+          existingUser.username !== userData.username ||
+          existingUser.first_name !== userData.first_name ||
+          existingUser.last_name !== userData.last_name) {
+        logger.debug('User added or updated', { userId, chatId: this.chatId, isNew: !existingUser });
+        await this.save();
+      }
     }
   }
 
@@ -51,7 +127,7 @@ export class Project {
    * Handle regular messages (not commands or mentions)
    */
   async onMessage(ctx: Context, text: string): Promise<void> {
-    this.trackUser(ctx);
+    await this.trackUser(ctx);
     
     // In groups, we don't respond to regular messages to avoid being invasive
     // Only track the user activity
@@ -66,7 +142,7 @@ export class Project {
    * Handle mentions of the bot
    */
   async onMention(ctx: Context, text: string): Promise<void> {
-    this.trackUser(ctx);
+    await this.trackUser(ctx);
     
     logger.debug('Bot mentioned', { 
       chatId: this.chatId, 
@@ -82,7 +158,7 @@ export class Project {
    * Handle commands
    */
   async onCommand(ctx: Context, command: string, text: string): Promise<void> {
-    this.trackUser(ctx);
+    await this.trackUser(ctx);
     
     logger.debug('Command received', { 
       chatId: this.chatId, 
