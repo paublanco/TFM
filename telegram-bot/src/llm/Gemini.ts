@@ -1,7 +1,7 @@
 import { LLM, ILLMConfig, ILLMResponse } from './LLM';
 import { logger } from '../config/logger';
 
-export interface GeminiConfig extends ILLMConfig {
+export interface GeminiConfig {
   apiKey: string;
   model?: string;
 }
@@ -19,10 +19,10 @@ export class Gemini extends LLM {
   private client: any = null;
   private initialized: boolean = false;
 
-  constructor(config: GeminiConfig) {
-    super(config);
-    this.apiKey = config.apiKey;
-    this.model = config.model || 'gemini-pro';
+  constructor(geminiConfig: GeminiConfig, llmConfig: ILLMConfig) {
+    super(llmConfig);
+    this.apiKey = geminiConfig.apiKey;
+    this.model = geminiConfig.model || 'gemini-pro';
     
     this.initializeClient();
   }
@@ -73,7 +73,7 @@ export class Gemini extends LLM {
   private async callGeminiAPI(userPrompt: string): Promise<ILLMResponse> {
     try {
       // Combine system prompt with user prompt
-      const combinedPrompt = `${this.systemPrompt}\n\nUser message:\n${userPrompt}`;
+      const combinedPrompt = `${this.systemPrompt}\n\n${userPrompt}`;
 
       // Get the generative model
       const model = this.client.getGenerativeModel({ model: this.model });

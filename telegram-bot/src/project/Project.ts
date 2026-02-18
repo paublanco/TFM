@@ -1,7 +1,7 @@
 import { Context } from 'telegraf';
 import { logger } from '../config/logger';
 import { env } from '../config/environment';
-import { Gemini } from '../llm/Gemini';
+import { GeminiProject } from '../llm/GeminiProject';
 import { PersistenceService } from './PersistenceService';
 import { UserData, ProjectData } from './types';
 
@@ -12,19 +12,18 @@ export class Project {
   // Instance properties
   private chatId: number;
   private activeUsers = new Map<number, UserData>();
-  private llm: Gemini | null = null;
+  private llm: GeminiProject | null = null;
 
   private constructor(chatId: number) {
     this.chatId = chatId;
     
     // Initialize Gemini LLM if API key is provided
     if (env.GEMINI_API_KEY) {
-      this.llm = new Gemini({
+      this.llm = new GeminiProject({
         apiKey: env.GEMINI_API_KEY,
-        model: env.GEMINI_MODEL,
-        systemPrompt: 'You are a helpful assistant in a Telegram group. Your name is @@tfm_pau_bot'
+        model: env.GEMINI_MODEL
       });
-      logger.debug('Gemini LLM initialized for project', { chatId });
+      logger.debug('GeminiProject initialized for project', { chatId });
     }
     
     // Register this project instance globally
@@ -166,19 +165,51 @@ export class Project {
       text 
     });
     
-    // Respond to mentions
-    await ctx.sendMessage("I'm working on providing you a suitable answer");
-    setTimeout(() => {
-      const chatId = ctx.chat?.id;
-      const messageId = ctx.message?.message_id;
-      if (chatId !== undefined && messageId !== undefined) {
-        this.llm?.ask(text).then(response => {
-          ctx.telegram.sendMessage(chatId, `${response.content}`, {
-            reply_parameters: { message_id: messageId }
+    const chatId = ctx.chat?.id;
+    const messageId = ctx.message?.message_id;
+    if (chatId === undefined || messageId === undefined) {
+      return;
+    }
+
+    let typingInterval: NodeJS.Timeout | null = null;
+
+    try {
+      await ctx.telegram.sendChatAction(chatId, 'typing');
+      typingInterval = setInterval(() => {
+        ctx.telegram.sendChatAction(chatId, 'typing').catch(error => {
+          logger.debug('Failed to send typing action', {
+            error: error instanceof Error ? error.message : String(error),
+            chatId
           });
         });
+      }, 4000);
+
+      const users: UserData[] = Array.from(this.activeUsers.values());
+      if (!this.llm) {
+        await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+          reply_parameters: { message_id: messageId }
+        });
+        return;
       }
-    }, 5000);
+
+      const response = await this.llm.askProject(text, users);
+      await ctx.telegram.sendMessage(chatId, `${response.content}`, {
+        reply_parameters: { message_id: messageId }
+      });
+    } catch (error) {
+      logger.error('Failed to answer mention', {
+        error: error instanceof Error ? error.message : String(error),
+        chatId,
+        userId: ctx.from?.id
+      });
+      await ctx.telegram.sendMessage(chatId, 'Sorry, I had trouble generating a response.', {
+        reply_parameters: { message_id: messageId }
+      });
+    } finally {
+      if (typingInterval) {
+        clearInterval(typingInterval);
+      }
+    }
       
   }
 
@@ -292,7 +323,7 @@ Available commands:
   /**
    * Get the LLM instance for this project
    */
-  getLLM(): Gemini | null {
+  getLLM(): GeminiProject | null {
     return this.llm;
   }
 
