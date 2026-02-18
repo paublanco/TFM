@@ -15,7 +15,8 @@ bot.use((ctx, next) => {
   logger.debug('Received update', { 
     type: ctx.updateType,
     userId: ctx.from?.id,
-    chatId: ctx.chat?.id
+    chatId: ctx.chat?.id,
+    content: ctx.message ? ctx.message.text : JSON.stringify(ctx.update) // Log message text if available, otherwise log the whole update
   });
 
   // Track active users from any message
