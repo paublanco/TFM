@@ -8,17 +8,22 @@
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "dev:debug": "ts-node-dev --respawn --transpile-only --inspect src/index.ts",
     "build": "tsc",
-    "watch": "tsc --watch"
+    "watch": "tsc --watch",
+    "lint": "eslint src --ext .ts",
+    "format": "prettier --write \"src/**/*.ts\""
   },
   "keywords": [
     "telegram",
-    "bot"
+    "bot",
+    "typescript"
   ],
-  "author": "",
+  "author": "Pau Blanco",
   "license": "MIT",
   "dependencies": {
     "dotenv": "^16.4.5",
-    "telegraf": "^4.16.1"
+    "telegraf": "^4.16.1",
+    "winston": "^3.19.0",
+    "zod": "^4.3.6"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
