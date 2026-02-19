@@ -23,11 +23,18 @@ async function startBots() {
 }
 
 // Graceful shutdown
-function stopBots(signal: string) {
+async function stopBots(signal: string) {
   logger.info('Stopping bots...', { signal });
+  
+  // First, cleanup all projects to ensure data is saved
+  await Project.cleanup();
+  
+  // Then stop all bots
   for (const bot of bots) {
     bot.stop(signal);
   }
+  
+  logger.info('All bots stopped', { signal });
 }
 
 process.once('SIGINT', () => stopBots('SIGINT'));
