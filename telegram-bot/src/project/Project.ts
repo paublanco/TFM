@@ -1,0 +1,369 @@
+import { Context } from 'telegraf';
+import { logger } from '../config/logger';
+import { env } from '../config/environment';
+import { GeminiProject } from '../llm/GeminiProject';
+import { PersistenceService } from './PersistenceService';
+import { UserData, ProjectData } from './types';
+import { validateUserInput } from '../utils/inputValidation';
+
+export class Project {
+  // Global configuration: chatId mapping shared across all bots
+  private static chatIdProjects = new Map<number, Project>();
+  
+  // Instance properties
+  private chatId: number;
+  private activeUsers = new Map<number, UserData>();
+  private llm: GeminiProject | null = null;
+
+  private constructor(chatId: number) {
+    this.chatId = chatId;
+    
+    // Initialize Gemini LLM if API key is provided
+    if (env.GEMINI_API_KEY) {
+      this.llm = new GeminiProject({
+        apiKey: env.GEMINI_API_KEY,
+        model: env.GEMINI_MODEL
+      });
+      logger.debug('GeminiProject initialized for project', { chatId });
+    }
+    
+    // Register this project instance globally
+    Project.chatIdProjects.set(chatId, this);
+    
+    logger.info('Project created', { chatId });
+  }
+
+  /**
+   * Initialize all projects from disk
+   * Should be called at application startup
+   */
+  static async initialize(): Promise<void> {
+    logger.info('Initializing projects from disk...');
+    
+    await PersistenceService.initialize();
+    const index = await PersistenceService.loadProjectsIndex();
+    
+    for (const projectRef of index.projects) {
+      const projectData = await PersistenceService.loadProjectData(projectRef.id);
+      if (projectData) {
+        const project = new Project(projectData.id);
+        
+        // Load users
+        for (const user of projectData.users) {
+          project.activeUsers.set(user.id, {
+            ...user,
+            last_seen: new Date(user.last_seen)
+          });
+        }
+        
+        logger.info('Loaded project from disk', { 
+          projectId: projectData.id, 
+          userCount: projectData.users.length 
+        });
+      }
+    }
+    
+    logger.info('Projects initialized', { count: Project.chatIdProjects.size });
+  }
+
+  // TODO: Prevent race conditions when multiple instances are created for the same chatId 
+  // (e.g. due to multiple messages arriving before initialization completes)
+  static async getProject(chatId: number): Promise<Project> {
+    let project = Project.chatIdProjects.get(chatId);
+    if (!project) {
+      project = new Project(chatId);
+      
+      // Try to load from disk
+      const projectData = await PersistenceService.loadProjectData(chatId);
+      if (projectData) {
+        // Load users from disk
+        for (const user of projectData.users) {
+          project.activeUsers.set(user.id, {
+            ...user,
+            last_seen: new Date(user.last_seen)
+          });
+        }
+        logger.info('Loaded existing project', { chatId, userCount: projectData.users.length });
+      } else {
+        // New project - add to index and save
+        await PersistenceService.addProjectToIndex(chatId);
+        await project.save();
+        logger.info('Created new project', { chatId });
+      }
+    }
+    return project;
+  }
+
+  /**
+   * Cleanup all projects before shutdown
+   * Saves all project data to ensure no data loss
+   */
+  static async cleanup(): Promise<void> {
+    logger.info('Cleaning up projects...', { count: Project.chatIdProjects.size });
+    
+    const savePromises = Array.from(Project.chatIdProjects.values()).map(project => 
+      project.save().catch(error => {
+        logger.error('Failed to save project during cleanup', {
+          error: error instanceof Error ? error.message : String(error),
+          chatId: project.chatId
+        });
+      })
+    );
+    
+    await Promise.all(savePromises);
+    logger.info('Projects cleanup completed');
+  }
+
+  /**
+   * Save the project data to disk
+   */
+  private async save(): Promise<void> {
+    const projectData: ProjectData = {
+      id: this.chatId,
+      users: Array.from(this.activeUsers.values()).map(user => ({
+        id: user.id,
+        username: user.username,
+        first_name: user.first_name,
+        last_name: user.last_name,
+        last_seen: user.last_seen.toISOString()
+      }))
+    };
+    
+    await PersistenceService.saveProjectData(projectData);
+  }
+
+  /**
+   * Track user activity
+   */
+  private async trackUser(ctx: Context): Promise<void> {
+    if (ctx.from) {
+      const userId = ctx.from.id;
+      const existingUser = this.activeUsers.get(userId);
+      
+      const userData: UserData = {
+        id: ctx.from.id,
+        username: ctx.from.username,
+        first_name: ctx.from.first_name,
+        last_name: ctx.from.last_name,
+        last_seen: new Date()
+      };
+      
+      this.activeUsers.set(userId, userData);
+      
+      // Save if user is new or data has changed
+      if (!existingUser || 
+          existingUser.username !== userData.username ||
+          existingUser.first_name !== userData.first_name ||
+          existingUser.last_name !== userData.last_name) {
+        logger.debug('User added or updated', { userId, chatId: this.chatId, isNew: !existingUser });
+        await this.save();
+      }
+    }
+  }
+
+  /**
+   * Handle regular messages (not commands or mentions)
+   */
+  async onMessage(ctx: Context, text: string): Promise<void> {
+    await this.trackUser(ctx);
+    
+    // In groups, we don't respond to regular messages to avoid being invasive
+    // Only track the user activity
+    logger.debug('Message received in group', { 
+      chatId: this.chatId, 
+      userId: ctx.from?.id, 
+      text 
+    });
+  }
+
+  /**
+   * Handle mentions of the bot
+   */
+  async onMention(ctx: Context, text: string): Promise<void> {
+    await this.trackUser(ctx);
+    
+    logger.debug('Bot mentioned', { 
+      chatId: this.chatId, 
+      userId: ctx.from?.id, 
+      text 
+    });
+    
+    const chatId = ctx.chat?.id;
+    const messageId = ctx.message?.message_id;
+    if (chatId === undefined || messageId === undefined) {
+      return;
+    }
+
+    let typingInterval: NodeJS.Timeout | null = null;
+
+    try {
+      await ctx.telegram.sendChatAction(chatId, 'typing');
+      typingInterval = setInterval(() => {
+        ctx.telegram.sendChatAction(chatId, 'typing').catch(error => {
+          logger.debug('Failed to send typing action', {
+            error: error instanceof Error ? error.message : String(error),
+            chatId
+          });
+        });
+      }, 6000);
+
+      const users: UserData[] = Array.from(this.activeUsers.values());
+      if (!this.llm) {
+        await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+          reply_parameters: { message_id: messageId }
+        });
+        return;
+      }
+
+      // Validate and sanitize user input before passing to LLM
+      const validationResult = validateUserInput(text, {
+        chatId: this.chatId,
+        userId: ctx.from?.id
+      });
+
+      if (!validationResult.isValid) {
+        await ctx.telegram.sendMessage(
+          chatId, 
+          `Sorry, your message could not be processed: ${validationResult.error}`,
+          { reply_parameters: { message_id: messageId } }
+        );
+        return;
+      }
+
+      const sanitizedText = validationResult.sanitizedText || text;
+      const response = await this.llm.askProject(sanitizedText, users);
+      await ctx.telegram.sendMessage(chatId, `${response.content}`, {
+        reply_parameters: { message_id: messageId }
+      });
+    } catch (error) {
+      logger.error('Failed to answer mention', {
+        error: error instanceof Error ? error.message : String(error),
+        chatId,
+        userId: ctx.from?.id
+      });
+      await ctx.telegram.sendMessage(chatId, 'Sorry, I had trouble generating a response.', {
+        reply_parameters: { message_id: messageId }
+      });
+    } finally {
+      if (typingInterval) {
+        clearInterval(typingInterval);
+      }
+    }
+      
+  }
+
+  /**
+   * Handle commands
+   */
+  async onCommand(ctx: Context, command: string, text: string): Promise<void> {
+    await this.trackUser(ctx);
+    
+    logger.debug('Command received', { 
+      chatId: this.chatId, 
+      userId: ctx.from?.id, 
+      command, 
+      text 
+    });
+
+    switch (command) {
+      case 'start':
+        await this.handleStart(ctx);
+        break;
+      case 'help':
+        await this.handleHelp(ctx);
+        break;
+      case 'echo':
+        await this.handleEcho(ctx, text);
+        break;
+      case 'count':
+        await this.handleCount(ctx);
+        break;
+      case 'admins':
+        await this.handleAdmins(ctx);
+        break;
+      case 'active':
+        await this.handleActive(ctx);
+        break;
+      default:
+        logger.warn('Unknown command', { command, chatId: this.chatId });
+    }
+  }
+
+  private async handleStart(ctx: Context): Promise<void> {
+    await ctx.reply('Hello! I am a Telegram bot. What can I do for you?');
+  }
+
+  private async handleHelp(ctx: Context): Promise<void> {
+    await ctx.reply(`
+Available commands:
+/start - Start the bot
+/help - Show this help
+/echo <text> - Repeat the text you send
+/count - Count total members in the group (requires bot to be admin)
+/admins - List group administrators
+/active - List active users tracked by the bot
+    `);
+  }
+
+  private async handleEcho(ctx: Context, text: string): Promise<void> {
+    if (text) {
+      await ctx.reply(`Echo: ${text}`);
+    } else {
+      await ctx.reply('Please send text after /echo');
+    }
+  }
+
+  private async handleCount(ctx: Context): Promise<void> {
+    try {
+      const count = await ctx.getChatMembersCount();
+      await ctx.reply(`Total members in this group: ${count}`);
+    } catch (error) {
+      logger.error('Failed to count members', { 
+        error: error instanceof Error ? error.message : String(error),
+        chatId: this.chatId,
+        userId: ctx.from?.id
+      });
+      
+      await ctx.reply('Error: I need to be an administrator to count members or this command only works in groups.');
+    }
+  }
+
+  private async handleAdmins(ctx: Context): Promise<void> {
+    try {
+      const admins = await ctx.getChatAdministrators();
+      const adminList = admins.map(admin => {
+        const user = admin.user;
+        return `- ${user.first_name}${user.last_name ? ' ' + user.last_name : ''}${user.username ? ' (@' + user.username + ')' : ''}`;
+      }).join('\n');
+      await ctx.reply(`Group administrators:\n${adminList}`);
+    } catch (error) {
+      logger.error('Failed to get administrators', {
+        error: error instanceof Error ? error.message : String(error),
+        chatId: this.chatId,
+        userId: ctx.from?.id
+      });
+      await ctx.reply('Error: This command only works in groups.');
+    }
+  }
+
+  private async handleActive(ctx: Context): Promise<void> {
+    if (this.activeUsers.size === 0) {
+      await ctx.reply('No active users tracked yet. Users will be tracked as they send messages.');
+      return;
+    }
+    
+    const userList = Array.from(this.activeUsers.values())
+      .map(user => `- ${user.first_name}${user.last_name ? ' ' + user.last_name : ''}${user.username ? ' (@' + user.username + ')' : ''} (last seen: ${user.last_seen.toLocaleString()})`)
+      .join('\n');
+    
+    await ctx.reply(`Active users (${this.activeUsers.size}):\n${userList}`);
+  }
+
+  /**
+   * Get the LLM instance for this project
+   */
+  getLLM(): GeminiProject | null {
+    return this.llm;
+  }
+
+}
