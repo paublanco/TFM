@@ -40,6 +40,56 @@ export class ChatBot {
       const chatId = ctx.chat.id;
       const project = await Project.getProject(chatId);
 
+      // Check if this is a reply to a bot message
+      let isReplyToBot = false;
+      if (ctx.message && 'reply_to_message' in ctx.message && ctx.message.reply_to_message) {
+        const replyToMessage = ctx.message.reply_to_message;
+        const isBotMessage = replyToMessage.from?.id === ctx.botInfo.id;
+        
+        if (isBotMessage) {
+          isReplyToBot = true;
+          
+          // TODO: build a message history based on logging related messages in a database
+
+        //   // Build message history chain
+        //   const messageHistory: Array<{
+        //     text: string | null;
+        //     from: string;
+        //     messageId: number;
+        //     date: number;
+        //   }> = [];
+          
+        //   // Start from the current reply and go backwards
+        //   let currentMsg: any = replyToMessage;
+        //   while (currentMsg) {
+        //     const msgText = 'text' in currentMsg ? currentMsg.text : null;
+        //     const fromInfo = currentMsg.from?.id === ctx.botInfo.id ? 'bot' : 
+        //                    (currentMsg.from?.username || currentMsg.from?.first_name || 'unknown');
+            
+        //     messageHistory.push({
+        //       text: msgText,
+        //       from: fromInfo,
+        //       messageId: currentMsg.message_id,
+        //       date: currentMsg.date
+        //     });
+            
+        //     // Move to the previous message in the chain
+        //     currentMsg = ('reply_to_message' in currentMsg && currentMsg.reply_to_message) 
+        //                 ? currentMsg.reply_to_message 
+        //                 : null;
+        //   }
+          
+        //   logger.info('Reply to bot message detected with history', {
+        //     chatId,
+        //     userId: ctx.from?.id,
+        //     username: ctx.from?.username,
+        //     userReply: text,
+        //     messageHistory: messageHistory,
+        //     historyLength: messageHistory.length
+        //   });
+        }
+      }
+
       try {
         // Check if it's a command
         if (text.startsWith('/')) {
@@ -51,6 +101,12 @@ export class ChatBot {
           const restText = parts.slice(1).join(' ');
         
           await project.onCommand(ctx, command, restText);
+          return;
+        }
+
+        // If it's a reply to bot, treat as mention
+        if (isReplyToBot) {
+          await project.onMention(ctx, text);
           return;
         }
 

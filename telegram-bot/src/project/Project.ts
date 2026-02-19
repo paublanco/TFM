@@ -260,7 +260,42 @@ export class Project {
 
       const sanitizedText = validationResult.sanitizedText || text;
       const response = await this.llm.askProject(sanitizedText, users);
-      await ctx.telegram.sendMessage(chatId, `${response.content}`, {
+      
+      // Apply Trello updates if any
+      if (response.trelloUpdates && response.trelloUpdates.length > 0) {
+        let updatesApplied = false;
+        
+        for (const update of response.trelloUpdates) {
+          // Find user by UUID
+          const user = Array.from(this.activeUsers.values()).find(u => u.uuid === update.uuid);
+          if (user) {
+            user.trello.id = update.trelloId;
+            updatesApplied = true;
+            logger.info('Trello ID updated', { 
+              uuid: update.uuid, 
+              trelloId: update.trelloId,
+              chatId: this.chatId 
+            });
+          } else {
+            logger.warn('User not found for Trello update', { 
+              uuid: update.uuid,
+              chatId: this.chatId 
+            });
+          }
+        }
+        
+        // Save changes if any updates were applied
+        if (updatesApplied) {
+          await this.save();
+          logger.debug('Project saved after Trello updates', { 
+            chatId: this.chatId,
+            updateCount: response.trelloUpdates.length
+          });
+        }
+      }
+      
+      // Send only the user message to Telegram
+      await ctx.telegram.sendMessage(chatId, response.userMessage, {
         reply_parameters: { message_id: messageId }
       });
     } catch (error) {
