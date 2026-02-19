@@ -37,8 +37,27 @@ async function stopBots(signal: string) {
   logger.info('All bots stopped', { signal });
 }
 
-process.once('SIGINT', () => void stopBots('SIGINT'));
-process.once('SIGTERM', () => void stopBots('SIGTERM'));
+process.once('SIGINT', () => {
+  stopBots('SIGINT')
+    .then(() => process.exit(0))
+    .catch((error) => {
+      logger.error('Error during shutdown', { 
+        error: error instanceof Error ? error.message : String(error) 
+      });
+      process.exit(1);
+    });
+});
+
+process.once('SIGTERM', () => {
+  stopBots('SIGTERM')
+    .then(() => process.exit(0))
+    .catch((error) => {
+      logger.error('Error during shutdown', { 
+        error: error instanceof Error ? error.message : String(error) 
+      });
+      process.exit(1);
+    });
+});
 
 // Start the application
 startBots().catch(error => {
