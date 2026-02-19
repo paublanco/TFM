@@ -94,6 +94,26 @@ export class Project {
   }
 
   /**
+   * Cleanup all projects before shutdown
+   * Saves all project data to ensure no data loss
+   */
+  static async cleanup(): Promise<void> {
+    logger.info('Cleaning up projects...', { count: Project.chatIdProjects.size });
+    
+    const savePromises = Array.from(Project.chatIdProjects.values()).map(project => 
+      project.save().catch(error => {
+        logger.error('Failed to save project during cleanup', {
+          error: error instanceof Error ? error.message : String(error),
+          chatId: project.chatId
+        });
+      })
+    );
+    
+    await Promise.all(savePromises);
+    logger.info('Projects cleanup completed');
+  }
+
+  /**
    * Save the project data to disk
    */
   private async save(): Promise<void> {
