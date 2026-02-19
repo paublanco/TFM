@@ -22,7 +22,7 @@ ChatBot → Project → GeminiProject (extends Gemini → extends LLM)
 - **Project**: Representa un grupo/chat y gestiona el estado (usuarios activos, persistencia)
 - **GeminiProject**: Proporciona funcionalidad LLM con contexto específico del proyecto
 
-Cada `Project` tiene su propia instancia de `GeminiProject`, que a su vez extiende `Gemini` para proporcionar funcionalidad adicional relacionada con el contexto del proyecto.
+Cada `Project` tiene su propia instancia de `GeminiProject`, la cual extiende `Gemini` para añadir funcionalidad específica relacionada con el contexto del proyecto (como información de usuarios activos).
 
 ### Configuración
 
@@ -73,26 +73,15 @@ if (llm) {
 }
 ```
 
-#### 2. Uso con contexto de proyecto (recomendado):
+#### 2. Uso automático con contexto de proyecto:
+
+El bot usa automáticamente el método `askProject()` cuando es mencionado en un grupo. Este método combina el prompt del usuario con la información de los usuarios activos del proyecto:
 
 ```typescript
-const project = await Project.getProject(chatId);
-const llm = project.getLLM();
-
-if (llm) {
-  try {
-    // El método askProject es usado internamente por Project
-    // cuando el bot recibe una mención en un grupo.
-    // Este método incluye automáticamente información de los usuarios activos
-    // del proyecto en el contexto de la pregunta.
-    
-    // Para uso directo, puedes usar el método ask():
-    const response = await llm.ask('¿Cuál es el propósito de este proyecto?');
-    console.log('Respuesta:', response.content);
-  } catch (error) {
-    console.error('Error:', error);
-  }
-}
+// Este flujo se ejecuta automáticamente cuando mencionas al bot en un grupo
+// Project.onMention() llama internamente a:
+const users: UserData[] = Array.from(this.activeUsers.values());
+const response = await this.llm.askProject(text, users);
 ```
 
 > **Nota**: El método `askProject(prompt, users)` es usado internamente por la clase `Project` 
