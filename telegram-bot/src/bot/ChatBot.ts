@@ -32,7 +32,7 @@ export class ChatBot {
 
       // Handle private chats - only respond that bot works in groups
       if (chatType === 'private') {
-        await ctx.reply('This bot currently only responds to group chats.');
+        await ctx.reply('This bot is primarily designed for group chats. Some commands may still work here, but normal messages are ignored.');
         return;
       }
 
@@ -40,27 +40,35 @@ export class ChatBot {
       const chatId = ctx.chat.id;
       const project = await Project.getProject(chatId);
 
-      // Check if it's a command
-      if (text.startsWith('/')) {
-        const parts = text.split(' ');
-        const commandPart = parts[0].substring(1); // Remove '/'
+      try {
+        // Check if it's a command
+        if (text.startsWith('/')) {
+          const parts = text.split(' ');
+          const commandPart = parts[0].substring(1); // Remove '/'
         
-        // Handle command with bot username (e.g., /start@botname)
-        const [command] = commandPart.split('@');
-        const restText = parts.slice(1).join(' ');
+          // Handle command with bot username (e.g., /start@botname)
+          const [command] = commandPart.split('@');
+          const restText = parts.slice(1).join(' ');
         
-        await project.onCommand(ctx, command, restText);
-        return;
-      }
+          await project.onCommand(ctx, command, restText);
+          return;
+        }
 
-      // Check if it's a mention
-      if (await this.isMentioned(ctx, text)) {
-        await project.onMention(ctx, text);
-        return;
-      }
+        // Check if it's a mention
+        if (await this.isMentioned(ctx, text)) {
+          await project.onMention(ctx, text);
+          return;
+        }
 
-      // Regular message
-      await project.onMessage(ctx, text);
+        // Regular message
+        await project.onMessage(ctx, text);
+      } catch (error) {
+        logger.error('Error handling message', {
+          error: error instanceof Error ? error.message : String(error),
+          chatId,
+          text
+        });
+      }
     });
   }
 

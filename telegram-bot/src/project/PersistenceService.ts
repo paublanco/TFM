@@ -83,6 +83,7 @@ export class PersistenceService {
   static async loadProjectData(projectId: number): Promise<ProjectData | null> {
     const filePath = this.getProjectFilePath(projectId);
     
+    // TODO: validate structure of loaded data
     try {
       const data = await fs.readFile(filePath, 'utf-8');
       const projectData: ProjectData = JSON.parse(data);
@@ -105,6 +106,7 @@ export class PersistenceService {
   /**
    * Save a project's data
    */
+  // TODO: Prevent race conditions when multiple updates happen in quick succession (e.g. by queuing saves or using file locks)
   static async saveProjectData(projectData: ProjectData): Promise<void> {
     const filePath = this.getProjectFilePath(projectData.id);
     

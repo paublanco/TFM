@@ -65,6 +65,8 @@ export class Project {
     logger.info('Projects initialized', { count: Project.chatIdProjects.size });
   }
 
+  // TODO: Prevent race conditions when multiple instances are created for the same chatId 
+  // (e.g. due to multiple messages arriving before initialization completes)
   static async getProject(chatId: number): Promise<Project> {
     let project = Project.chatIdProjects.get(chatId);
     if (!project) {
@@ -182,7 +184,7 @@ export class Project {
             chatId
           });
         });
-      }, 4000);
+      }, 6000);
 
       const users: UserData[] = Array.from(this.activeUsers.values());
       if (!this.llm) {
@@ -327,16 +329,4 @@ Available commands:
     return this.llm;
   }
 
-  /**
-   * Set a new system prompt for the project's LLM
-   */
-  setLLMSystemPrompt(systemPrompt: string): void {
-    if (this.llm) {
-      this.llm['systemPrompt'] = systemPrompt;
-      logger.debug('LLM system prompt updated for project', { 
-        chatId: this.chatId,
-        promptLength: systemPrompt.length 
-      });
-    }
-  }
 }

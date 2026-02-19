@@ -27,7 +27,7 @@ GEMINI_MODEL=gemini-pro
 El ChatBot automáticamente inicializa el LLM si encuentra la clave API de Gemini:
 
 ```typescript
-const bot = new ChatBot(token, 'Tu prompt del sistema aquí');
+const bot = new ChatBot(token);
 
 // Opcional: obtener la instancia del LLM
 const llm = bot.getLLM();
