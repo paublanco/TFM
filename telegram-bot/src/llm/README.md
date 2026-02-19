@@ -6,8 +6,23 @@ Infraestructura para soporte de múltiples proveedores de Language Learning Mode
 
 - **LLM.ts**: Clase abstracta que define la interfaz para todos los proveedores LLM
 - **Gemini.ts**: Implementación concreta para Google Gemini API
+- **GeminiProject.ts**: Extensión de Gemini con funcionalidad específica para proyectos (contexto de usuarios)
 
 ## Uso
+
+### Arquitectura
+
+El sistema sigue esta arquitectura:
+
+```
+ChatBot → Project → GeminiProject (extends Gemini → extends LLM)
+```
+
+- **ChatBot**: Gestiona la comunicación con Telegram y delega mensajes a Project
+- **Project**: Representa un grupo/chat y gestiona el estado (usuarios activos, persistencia)
+- **GeminiProject**: Proporciona funcionalidad LLM con contexto específico del proyecto
+
+Cada `Project` tiene su propia instancia de `GeminiProject`, que a su vez extiende `Gemini` para proporcionar funcionalidad adicional relacionada con el contexto del proyecto.
 
 ### Configuración
 
@@ -24,20 +39,27 @@ GEMINI_MODEL=gemini-pro
 
 ### Inicialización
 
-El ChatBot automáticamente inicializa el LLM si encuentra la clave API de Gemini:
+Cada instancia de `Project` automáticamente inicializa el LLM si encuentra la clave API de Gemini. Los proyectos se crean automáticamente cuando el bot recibe mensajes de un chat:
 
 ```typescript
-const bot = new ChatBot(token, 'Tu prompt del sistema aquí');
+// El bot crea y gestiona proyectos automáticamente
+const bot = new ChatBot(token);
+await bot.launch();
 
-// Opcional: obtener la instancia del LLM
-const llm = bot.getLLM();
+// Los proyectos se obtienen por chatId
+const project = await Project.getProject(chatId);
+const llm = project.getLLM();
 ```
 
 ### Usar el LLM
 
+Hay dos formas principales de usar el LLM:
+
+#### 1. Uso directo (para preguntas simples):
+
 ```typescript
-const bot = new ChatBot(token);
-const llm = bot.getLLM();
+const project = await Project.getProject(chatId);
+const llm = project.getLLM();
 
 if (llm) {
   try {
@@ -45,6 +67,24 @@ if (llm) {
     console.log('Respuesta:', response.content);
     console.log('Tokens usados:', response.totalTokens);
     console.log('Tokens totales:', llm.getTotalTokensUsed());
+  } catch (error) {
+    console.error('Error:', error);
+  }
+}
+```
+
+#### 2. Uso con contexto de proyecto (recomendado):
+
+```typescript
+const project = await Project.getProject(chatId);
+const llm = project.getLLM();
+
+if (llm) {
+  try {
+    // askProject incluye información de los usuarios del proyecto en el contexto
+    const users = Array.from(project['activeUsers'].values());
+    const response = await llm.askProject('¿Quién está activo?', users);
+    console.log('Respuesta:', response.content);
   } catch (error) {
     console.error('Error:', error);
   }
