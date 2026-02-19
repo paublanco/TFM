@@ -37,8 +37,8 @@ async function stopBots(signal: string) {
   logger.info('All bots stopped', { signal });
 }
 
-process.once('SIGINT', () => stopBots('SIGINT'));
-process.once('SIGTERM', () => stopBots('SIGTERM'));
+process.once('SIGINT', () => void stopBots('SIGINT'));
+process.once('SIGTERM', () => void stopBots('SIGTERM'));
 
 // Start the application
 startBots().catch(error => {
