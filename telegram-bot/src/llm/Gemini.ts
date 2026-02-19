@@ -68,18 +68,18 @@ export class Gemini extends LLM {
   }
 
   /**
-   * Call Gemini API with combined prompts
+   * Call Gemini API with system instruction and user prompt
    */
   private async callGeminiAPI(userPrompt: string): Promise<ILLMResponse> {
     try {
-      // Combine system prompt with user prompt
-      const combinedPrompt = `${this.systemPrompt}\n\n${userPrompt}`;
+      // Get the generative model with system instruction
+      const model = this.client.getGenerativeModel({ 
+        model: this.model,
+        systemInstruction: this.systemPrompt
+      });
 
-      // Get the generative model
-      const model = this.client.getGenerativeModel({ model: this.model });
-
-      // Generate content
-      const result = await model.generateContent(combinedPrompt);
+      // Generate content with user prompt only
+      const result = await model.generateContent(userPrompt);
       const response = await result.response;
 
       // Extract token usage information

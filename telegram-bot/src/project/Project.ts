@@ -5,6 +5,7 @@ import { GeminiProject } from '../llm/GeminiProject';
 import { PersistenceService } from './PersistenceService';
 import { UserData, ProjectData } from './types';
 import { validateUserInput } from '../utils/inputValidation';
+import { randomUUID } from 'crypto';
 
 export class Project {
   // Global configuration: chatId mapping shared across all bots
@@ -12,7 +13,7 @@ export class Project {
   
   // Instance properties
   private chatId: number;
-  private activeUsers = new Map<number, UserData>();
+  private activeUsers = new Map<number, UserData>(); // Map by telegram ID
   private llm: GeminiProject | null = null;
 
   private constructor(chatId: number) {
@@ -50,9 +51,12 @@ export class Project {
         
         // Load users
         for (const user of projectData.users) {
-          project.activeUsers.set(user.id, {
-            ...user,
-            last_seen: new Date(user.last_seen)
+          project.activeUsers.set(user.telegram.id, {
+            uuid: user.uuid,
+            registered: new Date(user.registered),
+            last_seen: new Date(user.last_seen),
+            telegram: user.telegram,
+            trello: user.trello
           });
         }
         
@@ -78,9 +82,12 @@ export class Project {
       if (projectData) {
         // Load users from disk
         for (const user of projectData.users) {
-          project.activeUsers.set(user.id, {
-            ...user,
-            last_seen: new Date(user.last_seen)
+          project.activeUsers.set(user.telegram.id, {
+            uuid: user.uuid,
+            registered: new Date(user.registered),
+            last_seen: new Date(user.last_seen),
+            telegram: user.telegram,
+            trello: user.trello
           });
         }
         logger.info('Loaded existing project', { chatId, userCount: projectData.users.length });
@@ -121,11 +128,11 @@ export class Project {
     const projectData: ProjectData = {
       id: this.chatId,
       users: Array.from(this.activeUsers.values()).map(user => ({
-        id: user.id,
-        username: user.username,
-        first_name: user.first_name,
-        last_name: user.last_name,
-        last_seen: user.last_seen.toISOString()
+        uuid: user.uuid,
+        registered: user.registered.toISOString(),
+        last_seen: user.last_seen.toISOString(),
+        telegram: user.telegram,
+        trello: user.trello
       }))
     };
     
@@ -137,25 +144,45 @@ export class Project {
    */
   private async trackUser(ctx: Context): Promise<void> {
     if (ctx.from) {
-      const userId = ctx.from.id;
-      const existingUser = this.activeUsers.get(userId);
+      const telegramId = ctx.from.id;
+      const existingUser = this.activeUsers.get(telegramId);
       
-      const userData: UserData = {
-        id: ctx.from.id,
-        username: ctx.from.username,
-        first_name: ctx.from.first_name,
-        last_name: ctx.from.last_name,
-        last_seen: new Date()
+      const now = new Date();
+      const userData: UserData = existingUser ? {
+        // Existing user: keep UUID, registered date, update telegram data and last_seen
+        uuid: existingUser.uuid,
+        registered: existingUser.registered,
+        last_seen: now,
+        telegram: {
+          id: ctx.from.id,
+          username: ctx.from.username,
+          first_name: ctx.from.first_name,
+          last_name: ctx.from.last_name
+        },
+        trello: existingUser.trello
+      } : {
+        // New user: generate UUID, set registered and last_seen to now
+        uuid: randomUUID(),
+        registered: now,
+        last_seen: now,
+        telegram: {
+          id: ctx.from.id,
+          username: ctx.from.username,
+          first_name: ctx.from.first_name,
+          last_name: ctx.from.last_name
+        },
+        trello: {
+        }
       };
       
-      this.activeUsers.set(userId, userData);
+      this.activeUsers.set(telegramId, userData);
       
-      // Save if user is new or data has changed
+      // Save if user is new or telegram data has changed
       if (!existingUser || 
-          existingUser.username !== userData.username ||
-          existingUser.first_name !== userData.first_name ||
-          existingUser.last_name !== userData.last_name) {
-        logger.debug('User added or updated', { userId, chatId: this.chatId, isNew: !existingUser });
+          existingUser.telegram.username !== userData.telegram.username ||
+          existingUser.telegram.first_name !== userData.telegram.first_name ||
+          existingUser.telegram.last_name !== userData.telegram.last_name) {
+        logger.debug('User added or updated', { telegramId, chatId: this.chatId, isNew: !existingUser });
         await this.save();
       }
     }
@@ -231,8 +258,52 @@ export class Project {
       }
 
       const sanitizedText = validationResult.sanitizedText || text;
-      const response = await this.llm.askProject(sanitizedText, users);
-      await ctx.telegram.sendMessage(chatId, `${response.content}`, {
+      const askerUser = ctx.from ? this.activeUsers.get(ctx.from.id) : undefined;
+      const response = await this.llm.askProject(sanitizedText, users, askerUser);
+      
+      // Apply Trello updates if any
+      // TODO: Possible race conditions if multiple mentions trigger updates at the same time - consider queuing updates or using locks if this becomes an issue
+      if (response.trelloUpdates && response.trelloUpdates.length > 0) {
+        let updatesApplied = false;
+        
+        for (const update of response.trelloUpdates) {
+          // Find user by UUID and update immutably in the activeUsers map
+          let userFound = false;
+          for (const [userId, userData] of this.activeUsers.entries()) {
+            if (userData.uuid === update.uuid) {
+              const updatedUser: UserData = {
+                ...userData,
+                trello: {
+                  ...userData.trello,
+                  id: update.trelloId
+                }
+              };
+              this.activeUsers.set(userId, updatedUser);
+              updatesApplied = true;
+              userFound = true;
+              break;
+            }
+          }
+          if (!userFound) {
+            logger.warn('User not found for Trello update', { 
+              uuid: update.uuid,
+              chatId: this.chatId 
+            });
+          }
+        }
+        
+        // Save changes if any updates were applied
+        if (updatesApplied) {
+          await this.save();
+          logger.debug('Project saved after Trello updates', { 
+            chatId: this.chatId,
+            updateCount: response.trelloUpdates.length
+          });
+        }
+      }
+      
+      // Send only the user message to Telegram
+      await ctx.telegram.sendMessage(chatId, response.userMessage, {
         reply_parameters: { message_id: messageId }
       });
     } catch (error) {
@@ -353,7 +424,7 @@ Available commands:
     }
     
     const userList = Array.from(this.activeUsers.values())
-      .map(user => `- ${user.first_name}${user.last_name ? ' ' + user.last_name : ''}${user.username ? ' (@' + user.username + ')' : ''} (last seen: ${user.last_seen.toLocaleString()})`)
+      .map(user => `- ${user.telegram.first_name}${user.telegram.last_name ? ' ' + user.telegram.last_name : ''}${user.telegram.username ? ' (@' + user.telegram.username + ')' : ''} (last seen: ${user.last_seen.toLocaleString()})`)
       .join('\n');
     
     await ctx.reply(`Active users (${this.activeUsers.size}):\n${userList}`);
