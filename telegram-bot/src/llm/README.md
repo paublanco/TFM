@@ -81,15 +81,23 @@ const llm = project.getLLM();
 
 if (llm) {
   try {
-    // askProject incluye información de los usuarios del proyecto en el contexto
-    const users = Array.from(project['activeUsers'].values());
-    const response = await llm.askProject('¿Quién está activo?', users);
+    // El método askProject es usado internamente por Project
+    // cuando el bot recibe una mención en un grupo.
+    // Este método incluye automáticamente información de los usuarios activos
+    // del proyecto en el contexto de la pregunta.
+    
+    // Para uso directo, puedes usar el método ask():
+    const response = await llm.ask('¿Cuál es el propósito de este proyecto?');
     console.log('Respuesta:', response.content);
   } catch (error) {
     console.error('Error:', error);
   }
 }
 ```
+
+> **Nota**: El método `askProject(prompt, users)` es usado internamente por la clase `Project` 
+> cuando el bot es mencionado en un grupo. Este método combina automáticamente el prompt del usuario 
+> con la información de los usuarios activos del proyecto para proporcionar respuestas contextualizadas.
 
 ## Características
 
