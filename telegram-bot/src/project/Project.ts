@@ -259,7 +259,8 @@ export class Project {
       }
 
       const sanitizedText = validationResult.sanitizedText || text;
-      const response = await this.llm.askProject(sanitizedText, users);
+      const askerUser = this.activeUsers.get(ctx.from?.id || 0);
+      const response = await this.llm.askProject(sanitizedText, users, askerUser);
       
       // Apply Trello updates if any
       if (response.trelloUpdates && response.trelloUpdates.length > 0) {
@@ -272,7 +273,8 @@ export class Project {
             user.trello.id = update.trelloId;
             updatesApplied = true;
             logger.info('Trello ID updated', { 
-              uuid: update.uuid, 
+              uuid: update.uuid,
+              user: user.telegram.id,
               trelloId: update.trelloId,
               chatId: this.chatId 
             });

@@ -46,6 +46,11 @@ Your response MUST follow this exact structure:
 
 If there are no Trello updates, omit the <trello_updates> section entirely.
 
+## USER PERSONALIZATION
+- You will receive the telegram ID of the user asking the question in the telegram_asker_id attribute of the <user_question> tag.
+- You can find the user's information in the <project_info> by matching their telegram ID.
+- With a probanility of 25% include the user's first name in your response to make it more friendly and natural.
+
 ## LANGUAGE & TONE
 - Respond in the same language used in the <user_question>.
 - Maintain a formal, academic, yet supportive tone.
@@ -74,10 +79,11 @@ export class GeminiProject extends Gemini {
      * Ask a question with project context
      * @param prompt User prompt to ask
      * @param users Updated project information
+     * @param askerUser Information about the user asking the question
      * @returns Response with user message, Trello updates, and token usage
      */
-    async askProject(prompt: string, users: UserData[]): Promise<ProjectLLMResponse> {
-        const fullPrompt = this.buildPrompt(prompt, users);
+    async askProject(prompt: string, users: UserData[], askerUser?: UserData): Promise<ProjectLLMResponse> {
+        const fullPrompt = this.buildPrompt(prompt, users, askerUser);
         logger.debug('Asking GeminiProject with prompt', { fullPrompt });
         
         // Use parent class ask method with the updated context
@@ -129,10 +135,17 @@ export class GeminiProject extends Gemini {
     }
 
     /**
-     * Build an enhanced system prompt (static version for use in constructor)
+     * Build an enhanced prompt with project info and question with asker identification
      */
-    private buildPrompt(prompt: string, users: UserData[]): string {
-        let enhancedPrompt = `<project_info>\n${JSON.stringify(users, null, 2)}\n</project_info>\n\n<user_question>\n${prompt}\n</user_question>`;
+    private buildPrompt(prompt: string, users: UserData[], askerUser?: UserData): string {
+        let enhancedPrompt = `<project_info>\n${JSON.stringify(users, null, 2)}\n</project_info>`;
+        
+        if (askerUser) {
+          enhancedPrompt += `\n\n<user_question telegram_asker_id="${askerUser.telegram.id}">\n${prompt}\n</user_question>`;
+        } else {
+          enhancedPrompt += `\n\n<user_question>\n${prompt}\n</user_question>`;
+        }
+        
         return enhancedPrompt;
     }
 }
