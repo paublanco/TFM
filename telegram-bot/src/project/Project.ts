@@ -4,6 +4,7 @@ import { env } from '../config/environment';
 import { GeminiProject } from '../llm/GeminiProject';
 import { PersistenceService } from './PersistenceService';
 import { UserData, ProjectData } from './types';
+import { validateUserInput } from '../utils/inputValidation';
 
 export class Project {
   // Global configuration: chatId mapping shared across all bots
@@ -192,7 +193,22 @@ export class Project {
         return;
       }
 
-      const response = await this.llm.askProject(text, users);
+      // Validate and sanitize user input before passing to LLM
+      const validationResult = validateUserInput(text, {
+        chatId: this.chatId,
+        userId: ctx.from?.id
+      });
+
+      if (!validationResult.isValid) {
+        await ctx.telegram.sendMessage(
+          chatId, 
+          `Sorry, your message could not be processed: ${validationResult.error}`,
+          { reply_parameters: { message_id: messageId } }
+        );
+        return;
+      }
+
+      const response = await this.llm.askProject(validationResult.sanitizedText!, users);
       await ctx.telegram.sendMessage(chatId, `${response.content}`, {
         reply_parameters: { message_id: messageId }
       });
