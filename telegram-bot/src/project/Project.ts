@@ -208,7 +208,8 @@ export class Project {
         return;
       }
 
-      const response = await this.llm.askProject(validationResult.sanitizedText!, users);
+      const sanitizedText = validationResult.sanitizedText || text;
+      const response = await this.llm.askProject(sanitizedText, users);
       await ctx.telegram.sendMessage(chatId, `${response.content}`, {
         reply_parameters: { message_id: messageId }
       });

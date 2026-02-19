@@ -53,8 +53,8 @@ function sanitizeInput(text: string): string {
   // Remove null bytes and control characters (except newlines and tabs)
   let sanitized = text.replace(/[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]/g, '');
   
-  // Normalize multiple consecutive whitespace characters
-  sanitized = sanitized.replace(/\s+/g, ' ');
+  // Normalize multiple consecutive spaces and tabs (preserve newlines)
+  sanitized = sanitized.replace(/[ \t]+/g, ' ');
   
   // Trim leading/trailing whitespace
   sanitized = sanitized.trim();
@@ -123,8 +123,7 @@ export function validateUserInput(
     
   } catch (error) {
     if (error instanceof z.ZodError) {
-      const zodError = error as z.ZodError<string>;
-      const errorMessage = zodError.issues[0]?.message || 'Invalid input';
+      const errorMessage = error.issues[0]?.message || 'Invalid input';
       logger.warn('Input validation failed', {
         ...context,
         error: errorMessage,
