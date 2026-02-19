@@ -1,6 +1,6 @@
 import { Gemini, GeminiConfig } from './Gemini';
 import { logger } from '../config/logger';
-import { UserData } from '../project/types';
+import { UserData, userDataToSafeLLMUserData } from '../project/types';
 import { ILLMResponse } from './LLM';
 
 export interface TrelloUpdate {
@@ -47,9 +47,9 @@ Your response MUST follow this exact structure:
 If there are no Trello updates, omit the <trello_updates> section entirely.
 
 ## USER PERSONALIZATION
-- You will receive the telegram ID of the user asking the question in the telegram_asker_id attribute of the <user_question> tag.
-- You can find the user's information in the <project_info> by matching their telegram ID.
-- With a probanility of 25% include the user's first name in your response to make it more friendly and natural.
+- You will receive the user uuid of the user asking the question in the uuid_asker attribute of the <user_question> tag.
+- You can find the user's information in the <project_info> by matching their uuid.
+- Occasionally, when appropriate, include the user's first name in your response to make it more friendly and natural.
 
 ## LANGUAGE & TONE
 - Respond in the same language used in the <user_question>.
@@ -101,7 +101,15 @@ export class GeminiProject extends Gemini {
         
         // Extract user message
         const userMessageMatch = content.match(/<user_message>([\s\S]*?)<\/user_message>/);
-        const userMessage = userMessageMatch ? userMessageMatch[1].trim() : content;
+        let userMessage: string;
+        if (userMessageMatch) {
+            userMessage = userMessageMatch[1].trim();
+        } else {
+            logger.warn('Expected <user_message> tags not found in LLM response; using full content as userMessage', {
+                contentPreview: content.slice(0, 200),
+            });
+            userMessage = content;
+        }
         
         // Extract Trello updates
         const trelloUpdates: TrelloUpdate[] = [];
@@ -138,10 +146,12 @@ export class GeminiProject extends Gemini {
      * Build an enhanced prompt with project info and question with asker identification
      */
     private buildPrompt(prompt: string, users: UserData[], askerUser?: UserData): string {
-        let enhancedPrompt = `<project_info>\n${JSON.stringify(users, null, 2)}\n</project_info>`;
+        // TODO: we should not send sensitive data: telegram ids should be removed and use the uuid to identify users. 
+        // TODO: Also, we should consider if it's necessary to send all user info or just a subset (e.g. names and Trello IDs) to minimize data exposure and prompt size.
+        let enhancedPrompt = `<project_info>\n${JSON.stringify(users.map(userDataToSafeLLMUserData), null, 2)}\n</project_info>`;
         
         if (askerUser) {
-          enhancedPrompt += `\n\n<user_question telegram_asker_id="${askerUser.telegram.id}">\n${prompt}\n</user_question>`;
+          enhancedPrompt += `\n\n<user_question uuid_asker="${askerUser.uuid}">\n${prompt}\n</user_question>`;
         } else {
           enhancedPrompt += `\n\n<user_question>\n${prompt}\n</user_question>`;
         }

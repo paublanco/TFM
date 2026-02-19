@@ -50,3 +50,32 @@ export interface UserData {
     id?: string;
   };
 }
+
+export interface SafeLLMUserData {
+  uuid: string;
+  registered: Date;
+  last_seen: Date;
+  telegram: {
+    username?: string;
+    first_name: string;
+    last_name?: string;
+  };
+  trello: {
+    id?: string;
+  };  
+}
+
+export const userDataToSafeLLMUserData = (userData: UserData): SafeLLMUserData => ({
+  uuid: userData.uuid,
+  registered: userData.registered,
+  last_seen: userData.last_seen,
+  telegram: {
+    username: userData.telegram.username,
+    first_name: userData.telegram.first_name,
+    last_name: userData.telegram.last_name,
+  },
+  trello: {
+    id: userData.trello.id,
+  },
+});
+

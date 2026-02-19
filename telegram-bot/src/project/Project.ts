@@ -172,7 +172,6 @@ export class Project {
           last_name: ctx.from.last_name
         },
         trello: {
-          id: undefined
         }
       };
       
@@ -259,26 +258,33 @@ export class Project {
       }
 
       const sanitizedText = validationResult.sanitizedText || text;
-      const askerUser = this.activeUsers.get(ctx.from?.id || 0);
+      const askerUser = ctx.from ? this.activeUsers.get(ctx.from.id) : undefined;
       const response = await this.llm.askProject(sanitizedText, users, askerUser);
       
       // Apply Trello updates if any
+      // TODO: Possible race conditions if multiple mentions trigger updates at the same time - consider queuing updates or using locks if this becomes an issue
       if (response.trelloUpdates && response.trelloUpdates.length > 0) {
         let updatesApplied = false;
         
         for (const update of response.trelloUpdates) {
-          // Find user by UUID
-          const user = Array.from(this.activeUsers.values()).find(u => u.uuid === update.uuid);
-          if (user) {
-            user.trello.id = update.trelloId;
-            updatesApplied = true;
-            logger.info('Trello ID updated', { 
-              uuid: update.uuid,
-              user: user.telegram.id,
-              trelloId: update.trelloId,
-              chatId: this.chatId 
-            });
-          } else {
+          // Find user by UUID and update immutably in the activeUsers map
+          let userFound = false;
+          for (const [userId, userData] of this.activeUsers.entries()) {
+            if (userData.uuid === update.uuid) {
+              const updatedUser: UserData = {
+                ...userData,
+                trello: {
+                  ...userData.trello,
+                  id: update.trelloId
+                }
+              };
+              this.activeUsers.set(userId, updatedUser);
+              updatesApplied = true;
+              userFound = true;
+              break;
+            }
+          }
+          if (!userFound) {
             logger.warn('User not found for Trello update', { 
               uuid: update.uuid,
               chatId: this.chatId 
