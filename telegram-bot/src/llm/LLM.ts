@@ -12,12 +12,18 @@ export interface ILLMResponse {
   totalTokens: number;
 }
 
-export abstract class LLM {
+export interface LLMProvider {
+  ask(prompt: string, systemPrompt: string): Promise<ILLMResponse>;
+}
+
+export class LLM {
   protected systemPrompt: string;
   protected totalTokensUsed: number = 0;
+  protected provider: LLMProvider;
 
-  constructor(config: ILLMConfig) {
+  constructor(config: ILLMConfig, provider: LLMProvider) {
     this.systemPrompt = config.systemPrompt;
+    this.provider = provider;
   }
 
   /**
@@ -25,7 +31,25 @@ export abstract class LLM {
    * @param prompt User prompt to ask
    * @returns Response with content and token usage
    */
-  abstract ask(prompt: string): Promise<ILLMResponse>;
+  async ask(prompt: string): Promise<ILLMResponse> {
+    const response = await this.provider.ask(prompt, this.systemPrompt);
+    this.totalTokensUsed += response.totalTokens;
+    return response;
+  }
+
+  /**
+   * Replace the current provider
+   */
+  setProvider(provider: LLMProvider): void {
+    this.provider = provider;
+  }
+
+  /**
+   * Get the current provider
+   */
+  getProvider(): LLMProvider {
+    return this.provider;
+  }
 
   /**
    * Get total tokens used so far

@@ -4,8 +4,9 @@ Infraestructura para soporte de múltiples proveedores de Language Learning Mode
 
 ## Estructura
 
-- **LLM.ts**: Clase abstracta que define la interfaz para todos los proveedores LLM
-- **Gemini.ts**: Implementación concreta para Google Gemini API
+- **LLM.ts**: Clase base que delega en un proveedor (`LLMProvider`)
+- **Gemini.ts**: Implementación concreta de `LLMProvider` para Google Gemini API
+- **LLMProject.ts**: LLM con contexto de proyecto (usa un proveedor intercambiable)
 
 ## Uso
 
@@ -55,10 +56,10 @@ if (llm) {
 
 ### Base (clase LLM)
 
+- **Proveedor intercambiable**: Delegación mediante `LLMProvider`
 - **Prompt del sistema configurable**: Se establece en la inicialización
-- **Combinación de prompts**: El prompt del usuario se combina con el prompt del sistema
 - **Conteo de tokens**: Mantiene un registro de los tokens totales utilizados
-- **Logging automático**: Registra el uso de tokens a nivel DEBUG en cada solicitud
+- **Cambio en caliente**: Permite reemplazar el proveedor con `setProvider`
 
 ### Gemini
 
@@ -89,29 +90,26 @@ DEBUG: Gemini API response received {
 
 Para agregar un nuevo proveedor LLM:
 
-1. Crea una nueva clase que extienda `LLM`
-2. Implementa el método abstracto `ask(prompt: string)`
-3. Actualiza los tokens en `this.totalTokensUsed`
+1. Crea una nueva clase que implemente `LLMProvider`
+2. Implementa el método `ask(prompt: string, systemPrompt: string)`
+3. Devuelve `ILLMResponse` con los tokens de la llamada
 4. Registra información de tokens usando el logger
 
 Ejemplo:
 ```typescript
-export class NuevoProveedor extends LLM {
-  async ask(prompt: string): Promise<ILLMResponse> {
+export class NuevoProveedor implements LLMProvider {
+  async ask(prompt: string, systemPrompt: string): Promise<ILLMResponse> {
     // Tu implementación
     const inputTokens = 0;
     const outputTokens = 0;
     const totalTokens = inputTokens + outputTokens;
-    
-    this.totalTokensUsed += totalTokens;
-    
+
     logger.debug('API call completed', {
       inputTokens,
       outputTokens,
-      totalTokens,
-      totalTokensUsed: this.totalTokensUsed
+      totalTokens
     });
-    
+
     return {
       content: 'respuesta',
       inputTokens,

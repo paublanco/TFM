@@ -8,6 +8,14 @@ export class PersistenceService {
   private static dataDir: string = env.DATA_DIR;
   private static projectsIndexFile = 'projects.json';
 
+  private static async writeFileAtomic(filePath: string, contents: string): Promise<void> {
+    const dir = path.dirname(filePath);
+    const tempFilePath = path.join(dir, `${path.basename(filePath)}.${process.pid}.tmp`);
+
+    await fs.writeFile(tempFilePath, contents, 'utf-8');
+    await fs.rename(tempFilePath, filePath);
+  }
+
   /**
    * Initialize the persistence service
    * Creates the data directory if it doesn't exist
@@ -59,7 +67,7 @@ export class PersistenceService {
     const filePath = path.join(this.dataDir, this.projectsIndexFile);
     
     try {
-      await fs.writeFile(filePath, JSON.stringify(index, null, 2), 'utf-8');
+      await this.writeFileAtomic(filePath, JSON.stringify(index, null, 2));
       logger.debug('Saved projects index', { count: index.projects.length });
     } catch (error) {
       logger.error('Failed to save projects index', {
@@ -111,7 +119,7 @@ export class PersistenceService {
     const filePath = this.getProjectFilePath(projectData.id);
     
     try {
-      await fs.writeFile(filePath, JSON.stringify(projectData, null, 2), 'utf-8');
+      await this.writeFileAtomic(filePath, JSON.stringify(projectData, null, 2));
       logger.debug('Saved project data', { 
         projectId: projectData.id, 
         userCount: projectData.users.length 

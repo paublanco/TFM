@@ -1,7 +1,7 @@
 import { Context } from 'telegraf';
 import { logger } from '../config/logger';
 import { env } from '../config/environment';
-import { GeminiProject } from '../llm/GeminiProject';
+import { LLMProject } from '../llm/LLMProject';
 import { PersistenceService } from './PersistenceService';
 import { UserData, ProjectData } from './types';
 import { validateUserInput } from '../utils/inputValidation';
@@ -14,18 +14,18 @@ export class Project {
   // Instance properties
   private chatId: number;
   private activeUsers = new Map<number, UserData>(); // Map by telegram ID
-  private llm: GeminiProject | null = null;
+  private llm: LLMProject | null = null;
 
   private constructor(chatId: number) {
     this.chatId = chatId;
     
     // Initialize Gemini LLM if API key is provided
     if (env.GEMINI_API_KEY) {
-      this.llm = new GeminiProject({
+      this.llm = new LLMProject({
         apiKey: env.GEMINI_API_KEY,
         model: env.GEMINI_MODEL
       });
-      logger.debug('GeminiProject initialized for project', { chatId });
+      logger.debug('LLMProject initialized for project', { chatId });
     }
     
     // Register this project instance globally
@@ -481,7 +481,7 @@ Available commands:
   /**
    * Get the LLM instance for this project
    */
-  getLLM(): GeminiProject | null {
+  getLLM(): LLMProject | null {
     return this.llm;
   }
 

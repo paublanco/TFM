@@ -1,4 +1,4 @@
-import { LLM, ILLMConfig, ILLMResponse } from './LLM';
+import { ILLMResponse, LLMProvider } from './LLM';
 import { logger } from '../config/logger';
 
 export interface GeminiConfig {
@@ -12,15 +12,14 @@ export interface GeminiConfig {
  * Note: Requires '@google/generative-ai' package installed:
  * npm install @google/generative-ai
  */
-export class Gemini extends LLM {
+export class Gemini implements LLMProvider {
   private apiKey: string;
   private model: string;
   // Placeholder for the client - will be initialized when @google/generative-ai is installed
   private client: any = null;
   private initialized: boolean = false;
 
-  constructor(geminiConfig: GeminiConfig, llmConfig: ILLMConfig) {
-    super(llmConfig);
+  constructor(geminiConfig: GeminiConfig) {
     this.apiKey = geminiConfig.apiKey;
     this.model = geminiConfig.model || 'gemini-pro';
     
@@ -51,14 +50,14 @@ export class Gemini extends LLM {
   /**
    * Send a request to Gemini API
    */
-  async ask(prompt: string): Promise<ILLMResponse> {
+  async ask(prompt: string, systemPrompt: string): Promise<ILLMResponse> {
     if (!this.initialized || !this.client) {
       logger.warn('Gemini LLM not initialized - returning placeholder response');
       return this.getPlaceholderResponse();
     }
 
     try {
-      return await this.callGeminiAPI(prompt);
+      return await this.callGeminiAPI(prompt, systemPrompt);
     } catch (error) {
       logger.error('Error calling Gemini API', {
         error: error instanceof Error ? error.message : String(error)
@@ -70,12 +69,12 @@ export class Gemini extends LLM {
   /**
    * Call Gemini API with system instruction and user prompt
    */
-  private async callGeminiAPI(userPrompt: string): Promise<ILLMResponse> {
+  private async callGeminiAPI(userPrompt: string, systemPrompt: string): Promise<ILLMResponse> {
     try {
       // Get the generative model with system instruction
       const model = this.client.getGenerativeModel({ 
         model: this.model,
-        systemInstruction: this.systemPrompt
+        systemInstruction: systemPrompt
       });
 
       // Generate content with user prompt only
@@ -88,15 +87,11 @@ export class Gemini extends LLM {
       const outputTokens = usageMetadata.candidatesTokenCount || 0;
       const callTotalTokens = inputTokens + outputTokens;
 
-      // Update total tokens used
-      this.totalTokensUsed += callTotalTokens;
-
       // Log token usage
       logger.debug('Gemini API response received', {
         inputTokens,
         outputTokens,
         callTotalTokens,
-        totalTokensUsed: this.totalTokensUsed
       });
 
       return {
