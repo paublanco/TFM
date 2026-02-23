@@ -114,17 +114,30 @@ export class Project {
           error: error instanceof Error ? error.message : String(error),
           chatId: project.chatId
         });
+        throw error; // Re-throw to ensure we know about failures
       })
     );
     
-    await Promise.all(savePromises);
-    logger.info('Projects cleanup completed');
+    try {
+      await Promise.all(savePromises);
+      logger.info('Projects cleanup completed successfully');
+    } catch (error) {
+      logger.error('Cleanup encountered errors, but attempting to continue', {
+        error: error instanceof Error ? error.message : String(error)
+      });
+      throw error;
+    }
   }
 
   /**
    * Save the project data to disk
    */
   private async save(): Promise<void> {
+    if (this.activeUsers.size === 0) {
+      logger.debug('No users to save, skipping save', { chatId: this.chatId });
+      return;
+    }
+
     const projectData: ProjectData = {
       id: this.chatId,
       users: Array.from(this.activeUsers.values()).map(user => ({
@@ -135,6 +148,11 @@ export class Project {
         trello: user.trello
       }))
     };
+    
+    logger.debug('Saving project data', {
+      chatId: this.chatId,
+      userCount: projectData.users.length
+    });
     
     await PersistenceService.saveProjectData(projectData);
   }
@@ -346,6 +364,9 @@ export class Project {
       case 'echo':
         await this.handleEcho(ctx, text);
         break;
+      case 'echo-me':
+        await this.handleEchoMe(ctx, text);
+        break;
       case 'count':
         await this.handleCount(ctx);
         break;
@@ -370,6 +391,7 @@ Available commands:
 /start - Start the bot
 /help - Show this help
 /echo <text> - Repeat the text you send
+/echo-me <text> - Send the text to your private chat
 /count - Count total members in the group (requires bot to be admin)
 /admins - List group administrators
 /active - List active users tracked by the bot
@@ -381,6 +403,32 @@ Available commands:
       await ctx.reply(`Echo: ${text}`);
     } else {
       await ctx.reply('Please send text after /echo');
+    }
+  }
+
+  private async handleEchoMe(ctx: Context, text: string): Promise<void> {
+    if (!text) {
+      await ctx.reply('Please send text after /echo-me');
+      return;
+    }
+
+    const userId = ctx.from?.id;
+    if (!userId) {
+      logger.warn('Failed to send private echo: missing user ID', {
+        chatId: this.chatId
+      });
+      return;
+    }
+
+    try {
+      await ctx.telegram.sendMessage(userId, `Echo: ${text}`);
+      await ctx.reply('Sent to your private chat if available.');
+    } catch (error) {
+      logger.warn('Failed to send private echo', {
+        error: error instanceof Error ? error.message : String(error),
+        chatId: this.chatId,
+        userId
+      });
     }
   }
 
