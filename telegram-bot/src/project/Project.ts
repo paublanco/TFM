@@ -1,7 +1,8 @@
 import { Context } from 'telegraf';
 import { logger } from '../config/logger';
 import { env } from '../config/environment';
-import { LLMProject } from '../llm/LLMProject';
+import { ConfigAgent } from '../agents/ConfigAgent';
+import { IntentionAgent } from '../agents/IntentionAgent';
 import { PersistenceService } from './PersistenceService';
 import { UserData, ProjectData } from './types';
 import { validateUserInput } from '../utils/inputValidation';
@@ -14,18 +15,21 @@ export class Project {
   // Instance properties
   private chatId: number;
   private activeUsers = new Map<number, UserData>(); // Map by telegram ID
-  private llm: LLMProject | null = null;
+  private configAgent: ConfigAgent | null = null;
+  private intentionAgent: IntentionAgent | null = null;
 
   private constructor(chatId: number) {
     this.chatId = chatId;
     
     // Initialize Gemini LLM if API key is provided
     if (env.GEMINI_API_KEY) {
-      this.llm = new LLMProject({
+      const config = {
         apiKey: env.GEMINI_API_KEY,
         model: env.GEMINI_MODEL
-      });
-      logger.debug('LLMProject initialized for project', { chatId });
+      };
+      this.configAgent = new ConfigAgent(config);
+      this.intentionAgent = new IntentionAgent(config);
+      logger.debug('Agents initialized for project', { chatId });
     }
     
     // Register this project instance globally
@@ -224,7 +228,7 @@ export class Project {
   /**
    * Handle mentions of the bot
    */
-  async onMention(ctx: Context, text: string): Promise<void> {
+  async onMention(ctx: Context, text: string, botUserName: string): Promise<void> {
     await this.trackUser(ctx);
     
     logger.debug('Bot mentioned', { 
@@ -253,7 +257,7 @@ export class Project {
       }, 6000);
 
       const users: UserData[] = Array.from(this.activeUsers.values());
-      if (!this.llm) {
+      if (!this.configAgent || !this.intentionAgent) {
         await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
           reply_parameters: { message_id: messageId }
         });
@@ -277,53 +281,38 @@ export class Project {
 
       const sanitizedText = validationResult.sanitizedText || text;
       const askerUser = ctx.from ? this.activeUsers.get(ctx.from.id) : undefined;
-      const response = await this.llm.askProject(sanitizedText, users, askerUser);
-      
-      // Apply Trello updates if any
-      // TODO: Possible race conditions if multiple mentions trigger updates at the same time - consider queuing updates or using locks if this becomes an issue
-      if (response.trelloUpdates && response.trelloUpdates.length > 0) {
-        let updatesApplied = false;
-        
-        for (const update of response.trelloUpdates) {
-          // Find user by UUID and update immutably in the activeUsers map
-          let userFound = false;
-          for (const [userId, userData] of this.activeUsers.entries()) {
-            if (userData.uuid === update.uuid) {
-              const updatedUser: UserData = {
-                ...userData,
-                trello: {
-                  ...userData.trello,
-                  id: update.trelloId
-                }
-              };
-              this.activeUsers.set(userId, updatedUser);
-              updatesApplied = true;
-              userFound = true;
-              break;
-            }
-          }
-          if (!userFound) {
-            logger.warn('User not found for Trello update', { 
-              uuid: update.uuid,
-              chatId: this.chatId 
-            });
-          }
-        }
-        
-        // Save changes if any updates were applied
-        if (updatesApplied) {
-          await this.save();
-          logger.debug('Project saved after Trello updates', { 
-            chatId: this.chatId,
-            updateCount: response.trelloUpdates.length
+      const intentionResponse = await this.intentionAgent.askIntention(sanitizedText, botUserName);
+
+      if (intentionResponse.validIntention || intentionResponse.intention === 'OTHER') {
+        const fallbackMessage = 'Sorry, I could not process your message.';
+        await ctx.telegram.sendMessage(chatId, intentionResponse.userMessage || fallbackMessage, {
+          reply_parameters: { message_id: messageId }
+        });
+        return;
+      }
+
+      switch (intentionResponse.intention) {
+        case 'CONFIGURATION':
+          await this.handleConfigurationIntention(
+            ctx,
+            chatId,
+            messageId,
+            sanitizedText,
+            users,
+            botUserName,
+            askerUser
+          );
+          break;
+        case 'PLANNING':
+          await this.handlePlanningIntention(ctx, chatId, messageId);
+          break;
+        default: {
+          const fallbackMessage = 'Sorry, I could not process your message.';
+          await ctx.telegram.sendMessage(chatId, fallbackMessage, {
+            reply_parameters: { message_id: messageId }
           });
         }
       }
-      
-      // Send only the user message to Telegram
-      await ctx.telegram.sendMessage(chatId, response.userMessage, {
-        reply_parameters: { message_id: messageId }
-      });
     } catch (error) {
       logger.error('Failed to answer mention', {
         error: error instanceof Error ? error.message : String(error),
@@ -339,6 +328,81 @@ export class Project {
       }
     }
       
+  }
+
+  private async handleConfigurationIntention(
+    ctx: Context,
+    chatId: number,
+    messageId: number,
+    sanitizedText: string,
+    users: UserData[],
+    botUserName: string,
+    askerUser?: UserData
+  ): Promise<void> {
+    if (!this.configAgent) {
+      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+        reply_parameters: { message_id: messageId }
+      });
+      return;
+    }
+
+    const response = await this.configAgent.askProject(sanitizedText, users, botUserName, askerUser);
+    
+    // Apply Trello updates if any
+    // TODO: Possible race conditions if multiple mentions trigger updates at the same time - consider queuing updates or using locks if this becomes an issue
+    if (response.trelloUpdates && response.trelloUpdates.length > 0) {
+      let updatesApplied = false;
+      
+      for (const update of response.trelloUpdates) {
+        // Find user by UUID and update immutably in the activeUsers map
+        let userFound = false;
+        for (const [userId, userData] of this.activeUsers.entries()) {
+          if (userData.uuid === update.uuid) {
+            const updatedUser: UserData = {
+              ...userData,
+              trello: {
+                ...userData.trello,
+                id: update.trelloId
+              }
+            };
+            this.activeUsers.set(userId, updatedUser);
+            updatesApplied = true;
+            userFound = true;
+            break;
+          }
+        }
+        if (!userFound) {
+          logger.warn('User not found for Trello update', { 
+            uuid: update.uuid,
+            chatId: this.chatId 
+          });
+        }
+      }
+      
+      // Save changes if any updates were applied
+      if (updatesApplied) {
+        await this.save();
+        logger.debug('Project saved after Trello updates', { 
+          chatId: this.chatId,
+          updateCount: response.trelloUpdates.length
+        });
+      }
+    }
+    
+    // Send only the user message to Telegram
+    await ctx.telegram.sendMessage(chatId, response.userMessage, {
+      reply_parameters: { message_id: messageId }
+    });
+  }
+
+  private async handlePlanningIntention(
+    ctx: Context,
+    chatId: number,
+    messageId: number
+  ): Promise<void> {
+    await ctx.telegram.sendMessage(chatId, "PLANNIFICATION IS WORK IN PROGRESS", {
+      reply_parameters: { message_id: messageId }
+    });
   }
 
   /**
@@ -477,12 +541,4 @@ Available commands:
     
     await ctx.reply(`Active users (${this.activeUsers.size}):\n${userList}`);
   }
-
-  /**
-   * Get the LLM instance for this project
-   */
-  getLLM(): LLMProject | null {
-    return this.llm;
-  }
-
 }

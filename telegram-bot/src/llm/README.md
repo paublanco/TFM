@@ -6,7 +6,7 @@ Infraestructura para soporte de múltiples proveedores de Language Learning Mode
 
 - **LLM.ts**: Clase base que delega en un proveedor (`LLMProvider`)
 - **Gemini.ts**: Implementación concreta de `LLMProvider` para Google Gemini API
-- **LLMProject.ts**: LLM con contexto de proyecto (usa un proveedor intercambiable)
+- **ConfigAgent.ts**: LLM con contexto de proyecto (usa un proveedor intercambiable)
 
 ## Uso
 

@@ -1,7 +1,7 @@
-import { Gemini, GeminiConfig } from './Gemini';
+import { Gemini, GeminiConfig } from '../llm/Gemini';
 import { logger } from '../config/logger';
 import { UserData, userDataToSafeLLMUserData } from '../project/types';
-import { ILLMResponse, LLM, LLMProvider } from './LLM';
+import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
 
 export interface TrelloUpdate {
   uuid: string;
@@ -13,10 +13,10 @@ export interface ProjectLLMResponse extends ILLMResponse {
   trelloUpdates: TrelloUpdate[];
 }
 
-// TODO: Parametrize somehow the bot name
 const SYSTEM_PROMPT = `
 ## ROLE & IDENTITY
-You are @tfm_pau_bot, a specialized academic assistant for Telegram project groups. Your persona is that of a university tutor: professional, polite, precise, and helpful.
+You are a specialized academic assistant for Telegram project groups. Your persona is that of a university tutor: professional, polite, precise, and helpful.
+You will find the user question surrounded in the <user_question> tags and your name (used in mentions) in the bot_name attribute of the <user_question> tag.
 
 ## MISSION
 Your sole mission is to answer questions based EXCLUSIVELY on the information provided within the <project_info> tags. 
@@ -58,10 +58,10 @@ If there are no Trello updates, omit the <trello_updates> section entirely.
 `;
 
 /**
- * LLMProject extends LLM with project-specific functionality
+ * ConfigAgent extends LLM with project-specific functionality
  * Provides methods to ask questions with project context
  */
-export class LLMProject extends LLM {
+export class ConfigAgent extends LLM {
   constructor(config: GeminiConfig, provider?: LLMProvider) {
     const resolvedProvider = provider ?? new Gemini(config);
     super({ systemPrompt: SYSTEM_PROMPT }, resolvedProvider);
@@ -74,9 +74,9 @@ export class LLMProject extends LLM {
    * @param askerUser Information about the user asking the question
    * @returns Response with user message, Trello updates, and token usage
    */
-  async askProject(prompt: string, users: UserData[], askerUser?: UserData): Promise<ProjectLLMResponse> {
-    const fullPrompt = this.buildPrompt(prompt, users, askerUser);
-    logger.debug('Asking LLMProject with prompt', { fullPrompt });
+  async askProject(prompt: string, users: UserData[], botUserName: string, askerUser?: UserData): Promise<ProjectLLMResponse> {
+    const fullPrompt = this.buildPrompt(prompt, users, botUserName, askerUser);
+    logger.debug('Asking ConfigAgent with prompt', { fullPrompt });
 
     // Use base class ask method with the updated context
     const response = await this.ask(fullPrompt);
@@ -137,15 +137,13 @@ export class LLMProject extends LLM {
   /**
    * Build an enhanced prompt with project info and question with asker identification
    */
-  private buildPrompt(prompt: string, users: UserData[], askerUser?: UserData): string {
-    // TODO: we should not send sensitive data: telegram ids should be removed and use the uuid to identify users.
-    // TODO: Also, we should consider if it's necessary to send all user info or just a subset (e.g. names and Trello IDs) to minimize data exposure and prompt size.
+  private buildPrompt(prompt: string, users: UserData[], botUserName: string, askerUser?: UserData): string {
     let enhancedPrompt = `<project_info>\n${JSON.stringify(users.map(userDataToSafeLLMUserData), null, 2)}\n</project_info>`;
 
     if (askerUser) {
-      enhancedPrompt += `\n\n<user_question uuid_asker="${askerUser.uuid}">\n${prompt}\n</user_question>`;
+      enhancedPrompt += `\n\n<user_question uuid_asker="${askerUser.uuid}" bot_name="${botUserName}">\n${prompt}\n</user_question>`;
     } else {
-      enhancedPrompt += `\n\n<user_question>\n${prompt}\n</user_question>`;
+      enhancedPrompt += `\n\n<user_question uuid_asker="unknown" bot_name="${botUserName}">\n${prompt}\n</user_question>`;
     }
 
     return enhancedPrompt;

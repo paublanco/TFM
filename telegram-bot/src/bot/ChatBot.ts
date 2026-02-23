@@ -12,6 +12,14 @@ export class ChatBot {
     this.setupHandlers();
   }
 
+  /**
+   * Get the bot username
+   * Returns undefined if not yet fetched
+   */
+  getBotUsername(): string | undefined {
+    return this.botUsername;
+  }
+
   private setupHandlers(): void {
     // Log all updates for debugging
     this.bot.use((ctx, next) => {
@@ -29,6 +37,7 @@ export class ChatBot {
     this.bot.on(message('text'), async (ctx) => {
       const text = ctx.message.text;
       const chatType = ctx.chat.type;
+      const botUsername = this.getBotUsername() || 'unknown_bot';
 
       // Handle private chats - only respond that bot works in groups
       if (chatType === 'private') {
@@ -106,13 +115,13 @@ export class ChatBot {
 
         // If it's a reply to bot, treat as mention
         if (isReplyToBot) {
-          await project.onMention(ctx, text);
+          await project.onMention(ctx, text, botUsername);
           return;
         }
 
         // Check if it's a mention
         if (await this.isMentioned(ctx, text)) {
-          await project.onMention(ctx, text);
+          await project.onMention(ctx, text, botUsername);
           return;
         }
 
@@ -132,21 +141,14 @@ export class ChatBot {
    * Check if the bot is mentioned in the message
    */
   private async isMentioned(ctx: Context, text: string): Promise<boolean> {
-    // Get bot username if not already cached
+    // botUsername should always be set from launch() - if not, bot is misconfigured
     if (!this.botUsername) {
-      try {
-        const me = await this.bot.telegram.getMe();
-        this.botUsername = me.username;
-      } catch (error) {
-        logger.error('Failed to get bot info', { 
-          error: error instanceof Error ? error.message : String(error) 
-        });
-        return false;
-      }
+      logger.warn('isMentioned called but botUsername not set - bot may not have launched properly');
+      return false;
     }
 
     // Check if message contains @botusername
-    if (this.botUsername && text.includes(`@${this.botUsername}`)) {
+    if (text.includes(`@${this.botUsername}`)) {
       return true;
     }
 
@@ -170,10 +172,7 @@ export class ChatBot {
    * Start the bot
    */
   async launch(): Promise<void> {
-    await this.bot.launch();
-    logger.info('Bot started successfully');
-    
-    // Get bot info
+    // Get bot info BEFORE launching
     try {
       const me = await this.bot.telegram.getMe();
       this.botUsername = me.username;
@@ -182,7 +181,12 @@ export class ChatBot {
       logger.error('Failed to get bot info', { 
         error: error instanceof Error ? error.message : String(error) 
       });
+      throw error; // Throw so we know initialization failed
     }
+    
+    // NOW launch the bot with botUsername already set
+    await this.bot.launch();
+    logger.info('Bot started successfully');
   }
 
   /**
