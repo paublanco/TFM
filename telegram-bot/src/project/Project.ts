@@ -7,6 +7,7 @@ import { PersistenceService } from './PersistenceService';
 import { UserData, ProjectData } from './types';
 import { validateUserInput } from '../utils/inputValidation';
 import { randomUUID } from 'crypto';
+import { PlanningAgent } from '../agents/PlanningAgent';
 
 export class Project {
   // Global configuration: chatId mapping shared across all bots
@@ -17,6 +18,8 @@ export class Project {
   private activeUsers = new Map<number, UserData>(); // Map by telegram ID
   private configAgent: ConfigAgent | null = null;
   private intentionAgent: IntentionAgent | null = null;
+  private planningAgent: PlanningAgent | null = null;
+  private statement: string = '';
 
   private constructor(chatId: number) {
     this.chatId = chatId;
@@ -29,6 +32,7 @@ export class Project {
       };
       this.configAgent = new ConfigAgent(config);
       this.intentionAgent = new IntentionAgent(config);
+      this.planningAgent = new PlanningAgent(config);
       logger.debug('Agents initialized for project', { chatId });
     }
     
@@ -53,6 +57,8 @@ export class Project {
       if (projectData) {
         const project = new Project(projectData.id);
         
+        project.statement = projectData.statement ?? '';
+
         // Load users
         for (const user of projectData.users) {
           project.activeUsers.set(user.telegram.id, {
@@ -84,6 +90,8 @@ export class Project {
       // Try to load from disk
       const projectData = await PersistenceService.loadProjectData(chatId);
       if (projectData) {
+        project.statement = projectData.statement ?? '';
+
         // Load users from disk
         for (const user of projectData.users) {
           project.activeUsers.set(user.telegram.id, {
@@ -137,13 +145,14 @@ export class Project {
    * Save the project data to disk
    */
   private async save(): Promise<void> {
-    if (this.activeUsers.size === 0) {
-      logger.debug('No users to save, skipping save', { chatId: this.chatId });
+    if (this.activeUsers.size === 0 && !this.statement) {
+      logger.debug('No users or statement to save, skipping save', { chatId: this.chatId });
       return;
     }
 
     const projectData: ProjectData = {
       id: this.chatId,
+      statement: this.statement || undefined,
       users: Array.from(this.activeUsers.values()).map(user => ({
         uuid: user.uuid,
         registered: user.registered.toISOString(),
@@ -304,7 +313,15 @@ export class Project {
           );
           break;
         case 'PLANNING':
-          await this.handlePlanningIntention(ctx, chatId, messageId);
+          await this.handlePlanningIntention(
+            ctx,
+            chatId,
+            messageId,
+            sanitizedText,
+            users,
+            botUserName,
+            askerUser
+          );
           break;
         default: {
           const fallbackMessage = 'Sorry, I could not process your message.';
@@ -346,12 +363,18 @@ export class Project {
       return;
     }
 
-    const response = await this.configAgent.askProject(sanitizedText, users, botUserName, askerUser);
+    const response = await this.configAgent.askProject(
+      sanitizedText,
+      users,
+      this.statement,
+      botUserName,
+      askerUser
+    );
     
     // Apply Trello updates if any
     // TODO: Possible race conditions if multiple mentions trigger updates at the same time - consider queuing updates or using locks if this becomes an issue
+    let updatesApplied = false;
     if (response.trelloUpdates && response.trelloUpdates.length > 0) {
-      let updatesApplied = false;
       
       for (const update of response.trelloUpdates) {
         // Find user by UUID and update immutably in the activeUsers map
@@ -379,18 +402,27 @@ export class Project {
         }
       }
       
-      // Save changes if any updates were applied
-      if (updatesApplied) {
-        await this.save();
-        logger.debug('Project saved after Trello updates', { 
-          chatId: this.chatId,
-          updateCount: response.trelloUpdates.length
-        });
-      }
+    }
+
+    let statementUpdated = false;
+    if (response.statementUpdate !== undefined && response.statementUpdate !== this.statement) {
+      this.statement = response.statementUpdate;
+      statementUpdated = true;
+    }
+
+    // Save changes if any updates were applied
+    if (updatesApplied || statementUpdated) {
+      await this.save();
+      logger.debug('Project saved after updates', { 
+        chatId: this.chatId,
+        trelloUpdateCount: response.trelloUpdates.length,
+        statementUpdated
+      });
     }
     
     // Send only the user message to Telegram
     await ctx.telegram.sendMessage(chatId, response.userMessage, {
+      // parse_mode: 'Markdown',
       reply_parameters: { message_id: messageId }
     });
   }
@@ -398,9 +430,29 @@ export class Project {
   private async handlePlanningIntention(
     ctx: Context,
     chatId: number,
-    messageId: number
+    messageId: number,
+    sanitizedText: string,
+    users: UserData[],
+    botUserName: string,
+    askerUser?: UserData
   ): Promise<void> {
-    await ctx.telegram.sendMessage(chatId, "PLANNIFICATION IS WORK IN PROGRESS", {
+    if (!this.planningAgent) {
+      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+        reply_parameters: { message_id: messageId }
+      });
+      return;
+    }
+
+    const response = await this.planningAgent.askPlanning(
+      sanitizedText,
+      users,
+      this.statement,
+      botUserName,
+      askerUser
+    );
+    
+    // Send the user message to Telegram
+    await ctx.telegram.sendMessage(chatId, response.content, {
       reply_parameters: { message_id: messageId }
     });
   }
