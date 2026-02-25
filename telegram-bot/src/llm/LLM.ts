@@ -12,8 +12,9 @@ export interface ILLMResponse {
   totalTokens: number;
 }
 
+// Import type for MCPs (avoid circular dependency by using 'any' if needed)
 export interface LLMProvider {
-  ask(prompt: string, systemPrompt: string): Promise<ILLMResponse>;
+  ask(prompt: string, systemPrompt: string, mcps?: any[]): Promise<ILLMResponse>;
 }
 
 export class LLM {
@@ -33,6 +34,18 @@ export class LLM {
    */
   async ask(prompt: string): Promise<ILLMResponse> {
     const response = await this.provider.ask(prompt, this.systemPrompt);
+    this.totalTokensUsed += response.totalTokens;
+    return response;
+  }
+
+  /**
+   * Ask the LLM a question with optional MCP providers
+   * @param prompt User prompt to ask
+   * @param mcps Optional array of MCP providers
+   * @returns Response with content and token usage
+   */
+  async askWithMCPs(prompt: string, mcps?: any[]): Promise<ILLMResponse> {
+    const response = await this.provider.ask(prompt, this.systemPrompt, mcps);
     this.totalTokensUsed += response.totalTokens;
     return response;
   }

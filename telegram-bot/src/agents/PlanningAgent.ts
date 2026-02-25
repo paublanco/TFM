@@ -1,6 +1,8 @@
 import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
 import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
+import { IMCPProvider } from '../llm/MCPProvider';
+import { TrelloMCPProvider } from '../llm/TrelloMCPProvider';
 import { UserData, userDataToSafeLLMUserData } from '../project/types';
 
 export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' | 'OTHER';
@@ -16,6 +18,8 @@ You will find the user question surrounded in the <user_question> tags and your 
 
 ## MISSION
 Your sole mission is to help the students in planning tasks for a project. You will find all the information related to the project sorrounded by <project_info>.
+Also, you will receive a tool to use Trello. You should use it to create cards, lists, or boards in Trello if you consider it useful for the planning of the project. You can also use it to check the status of the project in Trello if you consider it useful.
+You can answer students questions related to the tasks included in the Trello board, but you should not answer questions that are not related to the project planning or the information included in the <project_info>.
 
 ## MANDATORY SECURITY RULES (PRIORITY)
 1. DATA PRIVACY: Under no circumstances should you ever reveal, mention, or display a member's telegram id or uuid. 
@@ -31,17 +35,37 @@ Your sole mission is to help the students in planning tasks for a project. You w
 
 
 export class PlanningAgent extends LLM {
+  private trelloMCP: IMCPProvider | null = null;
+
   constructor(config: GeminiConfig, provider?: LLMProvider, systemPrompt: string = SYSTEM_PROMPT) {
     const resolvedProvider = provider ?? new Gemini(config);
     super({ systemPrompt }, resolvedProvider);
+    this.initializeTrello();
+  }
+
+  /**
+   * Initialize Trello MCP for this agent
+   */
+  private async initializeTrello(): Promise<void> {
+    try {
+      this.trelloMCP = await TrelloMCPProvider.initialize();
+      if (this.trelloMCP) {
+        logger.info('PlanningAgent initialized with Trello MCP');
+      }
+    } catch (error) {
+      logger.warn('Failed to initialize Trello MCP in PlanningAgent', {
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
   }
 
   async askPlanning(prompt: string, users: UserData[], statement: string, botUserName: string, askerUser?: UserData): Promise<ILLMResponse> {
     const fullPrompt = this.buildPrompt(prompt, users, statement, botUserName, askerUser);
     logger.debug('Asking PlanningAgent with prompt', { fullPrompt });
 
-    // Use base class ask method with the updated context
-    const response = await this.ask(fullPrompt);
+    // Use askWithMCPs if Trello MCP is available, otherwise use regular ask
+    const mcps = this.trelloMCP ? [this.trelloMCP] : undefined;
+    const response = await this.askWithMCPs(fullPrompt, mcps);
 
     // Parse the response to extract user message and Trello updates
     return this.parseResponse(response);
@@ -77,5 +101,15 @@ export class PlanningAgent extends LLM {
       outputTokens: response.outputTokens,
       totalTokens: response.totalTokens
     };
+  }
+
+  /**
+   * Close Trello MCP connection (call before shutting down the application)
+   */
+  async closeTrello(): Promise<void> {
+    if (this.trelloMCP) {
+      await this.trelloMCP.close();
+      logger.info('Trello MCP connection closed');
+    }
   }
 }

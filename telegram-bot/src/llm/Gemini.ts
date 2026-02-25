@@ -1,5 +1,6 @@
 import { ILLMResponse, LLMProvider } from './LLM';
 import { logger } from '../config/logger';
+import { IMCPProvider } from './MCPProvider';
 
 export interface GeminiConfig {
   apiKey: string;
@@ -50,14 +51,14 @@ export class Gemini implements LLMProvider {
   /**
    * Send a request to Gemini API
    */
-  async ask(prompt: string, systemPrompt: string): Promise<ILLMResponse> {
+  async ask(prompt: string, systemPrompt: string, mcps?: IMCPProvider[]): Promise<ILLMResponse> {
     if (!this.initialized || !this.client) {
       logger.warn('Gemini LLM not initialized - returning placeholder response');
       return this.getPlaceholderResponse();
     }
 
     try {
-      return await this.callGeminiAPI(prompt, systemPrompt);
+      return await this.callGeminiAPI(prompt, systemPrompt, mcps);
     } catch (error) {
       logger.error('Error calling Gemini API', {
         error: error instanceof Error ? error.message : String(error)
@@ -69,17 +70,89 @@ export class Gemini implements LLMProvider {
   /**
    * Call Gemini API with system instruction and user prompt
    */
-  private async callGeminiAPI(userPrompt: string, systemPrompt: string): Promise<ILLMResponse> {
+  private async callGeminiAPI(userPrompt: string, systemPrompt: string, mcps?: IMCPProvider[]): Promise<ILLMResponse> {
     try {
+      // Build tools array from MCP providers
+      const geminiTools: any[] = [];
+      const toolRegistry = new Map<string, { client: any; toolName: string }>();
+
+      if (mcps && mcps.length > 0) {
+        for (const mcp of mcps) {
+          geminiTools.push(...mcp.tools);
+          for (const [toolName, toolRef] of mcp.toolRegistry.entries()) {
+            toolRegistry.set(toolName, toolRef);
+          }
+        }
+      }
+
       // Get the generative model with system instruction
-      const model = this.client.getGenerativeModel({ 
+      const modelConfig: any = { 
         model: this.model,
         systemInstruction: systemPrompt
-      });
+      };
 
-      // Generate content with user prompt only
-      const result = await model.generateContent(userPrompt);
-      const response = await result.response;
+      if (geminiTools.length > 0) {
+        modelConfig.tools = [{ functionDeclarations: geminiTools }];
+      }
+
+      const model = this.client.getGenerativeModel(modelConfig);
+
+      // Start chat for potential tool handling
+      let chat = model.startChat();
+
+      // Send initial message
+      let result = await chat.sendMessage(userPrompt);
+      let response = result.response;
+
+      // Handle tool calls in a loop
+      let functionCalls = response.functionCalls();
+      while (functionCalls && functionCalls.length > 0) {
+        const functionCall = functionCalls[0];
+        const { name, args } = functionCall;
+
+        logger.debug(`Gemini requested tool: ${name}`, { args });
+
+        const target = toolRegistry.get(name);
+        if (!target) {
+          logger.warn(`Unknown tool requested: ${name}`);
+          result = await chat.sendMessage([
+            {
+              functionResponse: {
+                name,
+                response: {
+                  output: `Unknown tool: ${name}`,
+                },
+              },
+            },
+          ]);
+          response = result.response;
+          functionCalls = response.functionCalls();
+          continue;
+        }
+
+        // Call the MCP tool
+        const mcpResult = await target.client.callTool({
+          name: target.toolName,
+          arguments: args as any,
+        });
+
+        const toolOutput = mcpResult.content
+          .map((c: any) => (c.type === "text" ? c.text : ""))
+          .join("\n");
+
+        // Send tool response back to the chat
+        result = await chat.sendMessage([
+          {
+            functionResponse: {
+              name,
+              response: { output: toolOutput },
+            },
+          },
+        ]);
+
+        response = result.response;
+        functionCalls = response.functionCalls();
+      }
 
       // Extract token usage information
       const usageMetadata = response.usageMetadata || {};
