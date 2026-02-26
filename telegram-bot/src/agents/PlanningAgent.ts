@@ -20,6 +20,7 @@ You will find the user question surrounded in the <user_question> tags and your 
 Your sole mission is to help the students in planning tasks for a project. You will find all the information related to the project sorrounded by <project_info>.
 Also, you will receive a tool to use Trello. You should use it to create cards, lists, or boards in Trello if you consider it useful for the planning of the project. You can also use it to check the status of the project in Trello if you consider it useful.
 You can answer students questions related to the tasks included in the Trello board, but you should not answer questions that are not related to the project planning or the information included in the <project_info>.
+The tasks usaully have a prefix in the title of the card with the format [Type-number:] where Type is two letters and number is a number, for example [TA-23:]. The users can reference specific tasks using this prefix.
 
 ## MANDATORY SECURITY RULES (PRIORITY)
 1. DATA PRIVACY: Under no circumstances should you ever reveal, mention, or display a member's telegram id or uuid. 
@@ -66,6 +67,12 @@ export class PlanningAgent extends LLM {
     // Use askWithMCPs if Trello MCP is available, otherwise use regular ask
     const mcps = this.trelloMCP ? [this.trelloMCP] : undefined;
     const response = await this.askWithMCPs(fullPrompt, mcps);
+    logger.debug('PlanningAgent token usage', {
+      inputTokens: response.inputTokens,
+      outputTokens: response.outputTokens,
+      totalTokens: response.totalTokens,
+      totalTokensAccumulated: response.totalTokensAccumulated
+    });
 
     // Parse the response to extract user message and Trello updates
     return this.parseResponse(response);
@@ -99,7 +106,8 @@ export class PlanningAgent extends LLM {
       content: response.content,
       inputTokens: response.inputTokens,
       outputTokens: response.outputTokens,
-      totalTokens: response.totalTokens
+      totalTokens: response.totalTokens,
+      totalTokensAccumulated: response.totalTokensAccumulated
     };
   }
 

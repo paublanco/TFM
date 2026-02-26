@@ -91,6 +91,12 @@ export class ConfigAgent extends LLM {
 
     // Use base class ask method with the updated context
     const response = await this.ask(fullPrompt);
+    logger.debug('ConfigAgent token usage', {
+      inputTokens: response.inputTokens,
+      outputTokens: response.outputTokens,
+      totalTokens: response.totalTokens,
+      totalTokensAccumulated: response.totalTokensAccumulated
+    });
 
     // Parse the response to extract user message and Trello updates
     return this.parseResponse(response);
@@ -145,7 +151,8 @@ export class ConfigAgent extends LLM {
       statementUpdate,
       inputTokens: response.inputTokens,
       outputTokens: response.outputTokens,
-      totalTokens: response.totalTokens
+      totalTokens: response.totalTokens,
+      totalTokensAccumulated: response.totalTokensAccumulated
     };
   }
 

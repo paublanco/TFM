@@ -10,6 +10,7 @@ export interface ILLMResponse {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
+  totalTokensAccumulated: number;
 }
 
 // Import type for MCPs (avoid circular dependency by using 'any' if needed)

@@ -8,22 +8,24 @@ import { UserData, ProjectData } from './types';
 import { validateUserInput } from '../utils/inputValidation';
 import { randomUUID } from 'crypto';
 import { PlanningAgent } from '../agents/PlanningAgent';
+import { PDDLExtractorAgent } from '../agents/PDDLExtractorAgent';
 
 export class Project {
   // Global configuration: chatId mapping shared across all bots
   private static chatIdProjects = new Map<number, Project>();
-  
+
   // Instance properties
   private chatId: number;
   private activeUsers = new Map<number, UserData>(); // Map by telegram ID
   private configAgent: ConfigAgent | null = null;
   private intentionAgent: IntentionAgent | null = null;
   private planningAgent: PlanningAgent | null = null;
+  private pddlAgent: PDDLExtractorAgent | null = null;
   private statement: string = '';
 
   private constructor(chatId: number) {
     this.chatId = chatId;
-    
+
     // Initialize Gemini LLM if API key is provided
     if (env.GEMINI_API_KEY) {
       const config = {
@@ -33,12 +35,12 @@ export class Project {
       this.configAgent = new ConfigAgent(config);
       this.intentionAgent = new IntentionAgent(config);
       this.planningAgent = new PlanningAgent(config);
-      logger.debug('Agents initialized for project', { chatId });
+      this.pddlAgent = new PDDLExtractorAgent(config);
     }
-    
+
     // Register this project instance globally
     Project.chatIdProjects.set(chatId, this);
-    
+
     logger.info('Project created', { chatId });
   }
 
@@ -48,15 +50,15 @@ export class Project {
    */
   static async initialize(): Promise<void> {
     logger.info('Initializing projects from disk...');
-    
+
     await PersistenceService.initialize();
     const index = await PersistenceService.loadProjectsIndex();
-    
+
     for (const projectRef of index.projects) {
       const projectData = await PersistenceService.loadProjectData(projectRef.id);
       if (projectData) {
         const project = new Project(projectData.id);
-        
+
         project.statement = projectData.statement ?? '';
 
         // Load users
@@ -69,14 +71,14 @@ export class Project {
             trello: user.trello
           });
         }
-        
-        logger.info('Loaded project from disk', { 
-          projectId: projectData.id, 
-          userCount: projectData.users.length 
+
+        logger.info('Loaded project from disk', {
+          projectId: projectData.id,
+          userCount: projectData.users.length
         });
       }
     }
-    
+
     logger.info('Projects initialized', { count: Project.chatIdProjects.size });
   }
 
@@ -86,7 +88,7 @@ export class Project {
     let project = Project.chatIdProjects.get(chatId);
     if (!project) {
       project = new Project(chatId);
-      
+
       // Try to load from disk
       const projectData = await PersistenceService.loadProjectData(chatId);
       if (projectData) {
@@ -119,8 +121,8 @@ export class Project {
    */
   static async cleanup(): Promise<void> {
     logger.info('Cleaning up projects...', { count: Project.chatIdProjects.size });
-    
-    const savePromises = Array.from(Project.chatIdProjects.values()).map(project => 
+
+    const savePromises = Array.from(Project.chatIdProjects.values()).map(project =>
       project.save().catch(error => {
         logger.error('Failed to save project during cleanup', {
           error: error instanceof Error ? error.message : String(error),
@@ -129,7 +131,7 @@ export class Project {
         throw error; // Re-throw to ensure we know about failures
       })
     );
-    
+
     try {
       await Promise.all(savePromises);
       logger.info('Projects cleanup completed successfully');
@@ -161,12 +163,12 @@ export class Project {
         trello: user.trello
       }))
     };
-    
+
     logger.debug('Saving project data', {
       chatId: this.chatId,
       userCount: projectData.users.length
     });
-    
+
     await PersistenceService.saveProjectData(projectData);
   }
 
@@ -177,7 +179,7 @@ export class Project {
     if (ctx.from) {
       const telegramId = ctx.from.id;
       const existingUser = this.activeUsers.get(telegramId);
-      
+
       const now = new Date();
       const userData: UserData = existingUser ? {
         // Existing user: keep UUID, registered date, update telegram data and last_seen
@@ -205,14 +207,14 @@ export class Project {
         trello: {
         }
       };
-      
+
       this.activeUsers.set(telegramId, userData);
-      
+
       // Save if user is new or telegram data has changed
-      if (!existingUser || 
-          existingUser.telegram.username !== userData.telegram.username ||
-          existingUser.telegram.first_name !== userData.telegram.first_name ||
-          existingUser.telegram.last_name !== userData.telegram.last_name) {
+      if (!existingUser ||
+        existingUser.telegram.username !== userData.telegram.username ||
+        existingUser.telegram.first_name !== userData.telegram.first_name ||
+        existingUser.telegram.last_name !== userData.telegram.last_name) {
         logger.debug('User added or updated', { telegramId, chatId: this.chatId, isNew: !existingUser });
         await this.save();
       }
@@ -224,13 +226,13 @@ export class Project {
    */
   async onMessage(ctx: Context, text: string): Promise<void> {
     await this.trackUser(ctx);
-    
+
     // In groups, we don't respond to regular messages to avoid being invasive
     // Only track the user activity
-    logger.debug('Message received in group', { 
-      chatId: this.chatId, 
-      userId: ctx.from?.id, 
-      text 
+    logger.debug('Message received in group', {
+      chatId: this.chatId,
+      userId: ctx.from?.id,
+      text
     });
   }
 
@@ -239,13 +241,13 @@ export class Project {
    */
   async onMention(ctx: Context, text: string, botUserName: string): Promise<void> {
     await this.trackUser(ctx);
-    
-    logger.debug('Bot mentioned', { 
-      chatId: this.chatId, 
-      userId: ctx.from?.id, 
-      text 
+
+    logger.debug('Bot mentioned', {
+      chatId: this.chatId,
+      userId: ctx.from?.id,
+      text
     });
-    
+
     const chatId = ctx.chat?.id;
     const messageId = ctx.message?.message_id;
     if (chatId === undefined || messageId === undefined) {
@@ -281,7 +283,7 @@ export class Project {
 
       if (!validationResult.isValid) {
         await ctx.telegram.sendMessage(
-          chatId, 
+          chatId,
           `Sorry, your message could not be processed: ${validationResult.error}`,
           { reply_parameters: { message_id: messageId } }
         );
@@ -323,6 +325,14 @@ export class Project {
             askerUser
           );
           break;
+        case 'PDDL':
+          await this.handlePDDLIntention(
+            ctx,
+            chatId,
+            messageId,
+            sanitizedText
+          );
+          break;
         default: {
           const fallbackMessage = 'Sorry, I could not process your message.';
           await ctx.telegram.sendMessage(chatId, fallbackMessage, {
@@ -344,7 +354,7 @@ export class Project {
         clearInterval(typingInterval);
       }
     }
-      
+
   }
 
   private async handleConfigurationIntention(
@@ -370,12 +380,12 @@ export class Project {
       botUserName,
       askerUser
     );
-    
+
     // Apply Trello updates if any
     // TODO: Possible race conditions if multiple mentions trigger updates at the same time - consider queuing updates or using locks if this becomes an issue
     let updatesApplied = false;
     if (response.trelloUpdates && response.trelloUpdates.length > 0) {
-      
+
       for (const update of response.trelloUpdates) {
         // Find user by UUID and update immutably in the activeUsers map
         let userFound = false;
@@ -395,13 +405,13 @@ export class Project {
           }
         }
         if (!userFound) {
-          logger.warn('User not found for Trello update', { 
+          logger.warn('User not found for Trello update', {
             uuid: update.uuid,
-            chatId: this.chatId 
+            chatId: this.chatId
           });
         }
       }
-      
+
     }
 
     let statementUpdated = false;
@@ -413,13 +423,13 @@ export class Project {
     // Save changes if any updates were applied
     if (updatesApplied || statementUpdated) {
       await this.save();
-      logger.debug('Project saved after updates', { 
+      logger.debug('Project saved after updates', {
         chatId: this.chatId,
         trelloUpdateCount: response.trelloUpdates.length,
         statementUpdated
       });
     }
-    
+
     // Send only the user message to Telegram
     await ctx.telegram.sendMessage(chatId, response.userMessage, {
       // parse_mode: 'Markdown',
@@ -450,6 +460,33 @@ export class Project {
       botUserName,
       askerUser
     );
+
+    // Send the user message to Telegram
+    await ctx.telegram.sendMessage(chatId, response.content, {
+      reply_parameters: { message_id: messageId }
+    });
+  }
+
+  private async handlePDDLIntention(
+    ctx: Context,
+    chatId: number,
+    messageId: number,
+    sanitizedText: string,
+  ): Promise<void> {
+    if (!this.pddlAgent) {
+      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+        reply_parameters: { message_id: messageId }
+      });
+      return;
+    }
+
+    await ctx.telegram.sendMessage(chatId, "D'acord, això pot trigart una estona. Començo a treballar. Tingues paciència, si us plau"); 
+
+    const response = await this.pddlAgent.askPDDL(
+      sanitizedText
+    );
+
+    await ctx.telegram.sendMessage(chatId, "Aquí tens el PDDL generat a partir del panell de Trello");
     
     // Send the user message to Telegram
     await ctx.telegram.sendMessage(chatId, response.content, {
@@ -462,12 +499,12 @@ export class Project {
    */
   async onCommand(ctx: Context, command: string, text: string): Promise<void> {
     await this.trackUser(ctx);
-    
-    logger.debug('Command received', { 
-      chatId: this.chatId, 
-      userId: ctx.from?.id, 
-      command, 
-      text 
+
+    logger.debug('Command received', {
+      chatId: this.chatId,
+      userId: ctx.from?.id,
+      command,
+      text
     });
 
     switch (command) {
@@ -553,12 +590,12 @@ Available commands:
       const count = await ctx.getChatMembersCount();
       await ctx.reply(`Total members in this group: ${count}`);
     } catch (error) {
-      logger.error('Failed to count members', { 
+      logger.error('Failed to count members', {
         error: error instanceof Error ? error.message : String(error),
         chatId: this.chatId,
         userId: ctx.from?.id
       });
-      
+
       await ctx.reply('Error: I need to be an administrator to count members or this command only works in groups.');
     }
   }
@@ -586,11 +623,11 @@ Available commands:
       await ctx.reply('No active users tracked yet. Users will be tracked as they send messages.');
       return;
     }
-    
+
     const userList = Array.from(this.activeUsers.values())
       .map(user => `- ${user.telegram.first_name}${user.telegram.last_name ? ' ' + user.telegram.last_name : ''}${user.telegram.username ? ' (@' + user.telegram.username + ')' : ''} (last seen: ${user.last_seen.toLocaleString()})`)
       .join('\n');
-    
+
     await ctx.reply(`Active users (${this.activeUsers.size}):\n${userList}`);
   }
 }

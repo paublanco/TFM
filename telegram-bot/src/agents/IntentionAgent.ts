@@ -2,7 +2,7 @@ import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
 import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
 
-export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' | 'OTHER';
+export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' | 'PDDL' |'OTHER';
 
 export interface IntentionLLMResponse extends ILLMResponse {
   userMessage?: string;
@@ -19,6 +19,7 @@ You will find the user question surrounded in the <user_question> tags and your 
 Your sole mission is to classify the intention of the user's question. Your response must include one of the following intentions:
 - CONFIGURATION: questions related to members of the groups and their attributes (e.g. Trello ID, name, username, etc.) or requests to update them. The management of the statmement of the project also falls under this category.
 - PLANNING: questions related to project planning, task management, deadlines, or similar topics.
+- PDDL: for questions related to generate a PDDL from a set of tasks.
 - OTHER: any other questions that do not fit the above categories.
 In case of OTHER intention, you have to politely inform the user that you can only assist with questions related to CONFIGURATION and PLANNING, and that for other topics they should  use other resources.
 
@@ -54,6 +55,12 @@ export class IntentionAgent extends LLM {
 
     // Use base class ask method with the updated context
     const response = await this.ask(fullPrompt);
+    logger.debug('IntentionAgent token usage', {
+      inputTokens: response.inputTokens,
+      outputTokens: response.outputTokens,
+      totalTokens: response.totalTokens,
+      totalTokensAccumulated: response.totalTokensAccumulated
+    });
 
     // Parse the response to extract user message and Trello updates
     return this.parseResponse(response);
@@ -75,9 +82,8 @@ export class IntentionAgent extends LLM {
 
     if (intentionMatch) {
       const intentionText = intentionMatch[1].trim().toUpperCase();
-      const isValidIntention = intentionText === 'CONFIGURATION' ||
-        intentionText === 'PLANNING' ||
-        intentionText === 'OTHER';
+      const validIntentions: INTENTIONS[] = ['CONFIGURATION', 'PLANNING', 'PDDL', 'OTHER'];
+      const isValidIntention = validIntentions.includes(intentionText as INTENTIONS);
 
       if (isValidIntention) {
         intention = intentionText as INTENTIONS;
@@ -104,7 +110,8 @@ export class IntentionAgent extends LLM {
       userMessage,
       inputTokens: response.inputTokens,
       outputTokens: response.outputTokens,
-      totalTokens: response.totalTokens
+      totalTokens: response.totalTokens,
+      totalTokensAccumulated: response.totalTokensAccumulated
     };
   }
 }

@@ -14,6 +14,7 @@ export interface GeminiConfig {
  * npm install @google/generative-ai
  */
 export class Gemini implements LLMProvider {
+  private static totalTokensAccumulated: number = 0;
   private apiKey: string;
   private model: string;
   // Placeholder for the client - will be initialized when @google/generative-ai is installed
@@ -107,6 +108,8 @@ export class Gemini implements LLMProvider {
       // Handle tool calls in a loop
       let functionCalls = response.functionCalls();
       while (functionCalls && functionCalls.length > 0) {
+        logger.debug(`Pending functionCalls: ${functionCalls.length}`);
+
         const functionCall = functionCalls[0];
         const { name, args } = functionCall;
 
@@ -139,6 +142,8 @@ export class Gemini implements LLMProvider {
         const toolOutput = mcpResult.content
           .map((c: any) => (c.type === "text" ? c.text : ""))
           .join("\n");
+        
+        logger.debug(`Tool response: ${name}`, toolOutput);
 
         // Send tool response back to the chat
         result = await chat.sendMessage([
@@ -159,19 +164,22 @@ export class Gemini implements LLMProvider {
       const inputTokens = usageMetadata.promptTokenCount || 0;
       const outputTokens = usageMetadata.candidatesTokenCount || 0;
       const callTotalTokens = inputTokens + outputTokens;
+      Gemini.totalTokensAccumulated += callTotalTokens;
 
       // Log token usage
       logger.debug('Gemini API response received', {
         inputTokens,
         outputTokens,
         callTotalTokens,
+        totalTokensAccumulated: Gemini.totalTokensAccumulated
       });
 
       return {
         content: response.text(),
         inputTokens,
         outputTokens,
-        totalTokens: callTotalTokens
+        totalTokens: callTotalTokens,
+        totalTokensAccumulated: Gemini.totalTokensAccumulated
       };
     } catch (error) {
       logger.error('Gemini API call failed', {
@@ -191,7 +199,8 @@ export class Gemini implements LLMProvider {
       content: 'Gemini LLM is not properly configured. Please install @google/generative-ai package and set GEMINI_API_KEY environment variable.',
       inputTokens: 0,
       outputTokens: 0,
-      totalTokens: 0
+      totalTokens: 0,
+      totalTokensAccumulated: Gemini.totalTokensAccumulated
     };
   }
 
