@@ -19,6 +19,14 @@
       "port": 9229,
       "restart": true,
       "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "Debug Get Tasks",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "get-tasks:debug"],
+      "console": "integratedTerminal"
     }
   ]
 }

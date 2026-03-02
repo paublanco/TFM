@@ -10,7 +10,9 @@
     "build": "tsc",
     "watch": "tsc --watch",
     "lint": "eslint src --ext .ts",
-    "format": "prettier --write \"src/**/*.ts\""
+    "format": "prettier --write \"src/**/*.ts\"",
+    "get-tasks": "ts-node src/utils/TrelloTasks.ts",
+    "get-tasks:debug": "node --inspect -r ts-node/register src/utils/TrelloTasks.ts"
   },
   "keywords": [
     "telegram",

@@ -128,7 +128,7 @@ export class PDDLExtractorAgent extends LLM {
     }
   }
 
-  async askPDDL(prompt: string): Promise<ILLMResponse> {
+  async askPDDL(_prompt: string): Promise<ILLMResponse> {
     // Use askWithMCPs if Trello MCP is available, otherwise use regular ask
     const mcps = this.trelloMCP ? [this.trelloMCP] : undefined;
     // At this moment the system promopt is enough, so ignore the prompt from the user
