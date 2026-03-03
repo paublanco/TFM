@@ -2,6 +2,7 @@ import { TrelloMCPProvider } from '../llm/TrelloMCPProvider';
 import { logger } from '../config/logger';
 import * as fs from 'fs';
 import * as path from 'path';
+import { PDDLProblemGenerator } from './PDDLProblemGenerator';
 
 export interface Task {
   trelloId: string;
@@ -15,7 +16,12 @@ export interface Task {
 
 export interface Member {
   trelloId: string;
-  trelloUsername?: string;
+  trelloUsername: string;
+}
+
+export interface ProblemInfo {
+  tasks: Task[];
+  members: Member[];
 }
 
 export interface RawTrelloCard {
@@ -35,7 +41,7 @@ export interface RawTrelloCard {
 export interface TrelloMember {
   id: string;
   fullName?: string;
-  username?: string;
+  username: string;
   [key: string]: any;
 }
 
@@ -273,7 +279,7 @@ export class TrelloTasks {
   //   console.log('\n');
   // }
 
-  async getTasks(): Promise<{ tasks: Task[], members: Member[] }> {
+  async getTasks(): Promise<ProblemInfo> {
     console.log('Fetching all tasks from Trello board...');
     const rawTasks = await this.getAllTrelloTasks();
     console.log(`\n✓ Retrieved ${rawTasks.length} tasks from Trello`);
@@ -330,6 +336,81 @@ export class TrelloTasks {
   }
 
   /**
+   * Apply the planner's output to assign tasks on Trello
+   * Parses assignments of the form (assign_task t u) from the planner output
+   * @param problemInfo - The problem information containing tasks and members
+   * @param plannerOutput - The output from the PDDL planner
+   */
+  async applyPlan(problemInfo: ProblemInfo, plannerOutput: string): Promise<void> {
+    if (!this.trelloMCP) {
+      throw new Error('Trello MCP not initialized. Call initialize() first.');
+    }
+
+    try {
+      // Extract all assignments from the planner output using regex
+      // Looking for patterns like (assign_task task_name username)
+      const assignmentRegex = /\(assign_task\s+(\S+)\s+(\S+)\)/g;
+      let match;
+      const assignments: { taskName: string; username: string }[] = [];
+
+      while ((match = assignmentRegex.exec(plannerOutput)) !== null) {
+        assignments.push({
+          taskName: match[1],
+          username: match[2]
+        });
+      }
+
+      logger.info(`Found ${assignments.length} assignments in planner output`);
+
+      // Apply each assignment
+      for (const assignment of assignments) {
+        // Find the task in problemInfo by name
+        const task = problemInfo.tasks.find(t => t.name === assignment.taskName);
+        if (!task) {
+          logger.warn(`Task not found: ${assignment.taskName}`);
+          continue;
+        }
+
+        // Find the member in problemInfo by username
+        const member = problemInfo.members.find(m => m.trelloUsername === assignment.username);
+        if (!member) {
+          logger.warn(`Member not found: ${assignment.username}`);
+          continue;
+        }
+
+        // Assign the task to the member on Trello
+        try {
+          await this.trelloMCP.client.callTool({
+            name: 'assign_member_to_card',
+            arguments: {
+              cardId: task.trelloId,
+              memberId: member.trelloId
+            } as any,
+          });
+
+          logger.info(`Assigned task ${assignment.taskName} to ${assignment.username}`, {
+            taskId: task.trelloId,
+            memberId: member.trelloId
+          });
+        } catch (error) {
+          logger.error(`Failed to assign task ${assignment.taskName} to ${assignment.username}`, {
+            error: error instanceof Error ? error.message : String(error),
+            taskId: task.trelloId,
+            memberId: member.trelloId
+          });
+        }
+      }
+
+      logger.info(`Plan application completed. ${assignments.length} assignments processed.`);
+    } catch (error) {
+      logger.error('Failed to apply plan to Trello', {
+        error: error instanceof Error ? error.message : String(error)
+      });
+      throw error;
+    }
+  }
+
+  /**
  * Test method to extract relevant information
  */
   static async test(): Promise<void> {
@@ -345,6 +426,12 @@ export class TrelloTasks {
       console.log("Geting tasks...");
       const tasks = await trelloTasks.getTasks();
       console.log("Tasks: ", tasks);
+      const problem = PDDLProblemGenerator.generatePDDLProblem(tasks);
+      console.log("Domain:", problem);
+      const plan = PDDLProblemGenerator.solvePDDLProblem(problem, 'first-domain.pddl');
+      console.log("Plan:", plan);
+      await trelloTasks.applyPlan(tasks, plan);
+      console.log("Plan applied");
     } catch (error) {
       console.error('Error during test:', error instanceof Error ? error.message : String(error));
       process.exit(1);
