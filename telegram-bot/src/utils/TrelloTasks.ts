@@ -11,6 +11,7 @@ export interface Task {
   due?: Date | null;
   dueComplete?: boolean;
   assigned?: string | null;
+  currentMemberIds: string[];
   predecessors: string[];
 }
 
@@ -35,7 +36,7 @@ export interface RawTrelloCard {
   due?: string | null;
   dueComplete?: boolean;
   url: string;
-  idmembers?: string[];
+  idMembers?: string[];
 }
 
 export interface TrelloMember {
@@ -316,15 +317,18 @@ export class TrelloTasks {
         }
       }
 
-      return {
+      const t = {
         trelloId: card.id,
         name: nameMatch ? nameMatch[1] : card.name,
         start: card.start ? new Date(card.start) : null,
         due: card.due ? new Date(card.due) : null,
         dueComplete: card.dueComplete || false,
-        assigned: trelloMembers.find(m => m.id === card.idmembers?.[0])?.username || null,
+        assigned: trelloMembers.find(m => m.id === card.idMembers?.[0])?.username || null,
+        currentMemberIds: card.idMembers || [],
         predecessors: metaData['Predecessor'] ? metaData['Predecessor'].split(',').map(p => p.trim()) : []
       };
+      
+      return t;
     });
 
     const members = trelloMembers.map(member => ({
@@ -338,6 +342,9 @@ export class TrelloTasks {
   /**
    * Apply the planner's output to assign tasks on Trello
    * Parses assignments of the form (assign_task t u) from the planner output
+   * For each assignment:
+   * - Removes all members that are not the target member
+   * - Assigns the target member if not already assigned
    * @param problemInfo - The problem information containing tasks and members
    * @param plannerOutput - The output from the PDDL planner
    */
@@ -378,23 +385,59 @@ export class TrelloTasks {
           continue;
         }
 
-        // Assign the task to the member on Trello
-        try {
-          await this.trelloMCP.client.callTool({
-            name: 'assign_member_to_card',
-            arguments: {
-              cardId: task.trelloId,
-              memberId: member.trelloId
-            } as any,
-          });
+        // Step 1: Get current members of the card
+        const currentMemberIds = task.currentMemberIds || [];
+        logger.info(`Task ${assignment.taskName} currently has ${currentMemberIds.length} members assigned`);
 
-          logger.info(`Assigned task ${assignment.taskName} to ${assignment.username}`, {
-            taskId: task.trelloId,
-            memberId: member.trelloId
-          });
-        } catch (error) {
-          logger.error(`Failed to assign task ${assignment.taskName} to ${assignment.username}`, {
-            error: error instanceof Error ? error.message : String(error),
+        // Step 2: Remove all members that are not the target member
+        for (const currentMemberId of currentMemberIds) {
+          if (currentMemberId !== member.trelloId) {
+            try {
+              await this.trelloMCP.client.callTool({
+                name: 'remove_member_from_card',
+                arguments: {
+                  cardId: task.trelloId,
+                  memberId: currentMemberId
+                } as any,
+              });
+
+              logger.info(`Removed member ${currentMemberId} from task ${assignment.taskName}`, {
+                taskId: task.trelloId
+              });
+            } catch (error) {
+              logger.error(`Failed to remove member ${currentMemberId} from task ${assignment.taskName}`, {
+                error: error instanceof Error ? error.message : String(error),
+                taskId: task.trelloId,
+                memberId: currentMemberId
+              });
+            }
+          }
+        }
+
+        // Step 3: Assign the task to the member if not already assigned
+        if (!currentMemberIds.includes(member.trelloId)) {
+          try {
+            await this.trelloMCP.client.callTool({
+              name: 'assign_member_to_card',
+              arguments: {
+                cardId: task.trelloId,
+                memberId: member.trelloId
+              } as any,
+            });
+
+            logger.info(`Assigned task ${assignment.taskName} to ${assignment.username}`, {
+              taskId: task.trelloId,
+              memberId: member.trelloId
+            });
+          } catch (error) {
+            logger.error(`Failed to assign task ${assignment.taskName} to ${assignment.username}`, {
+              error: error instanceof Error ? error.message : String(error),
+              taskId: task.trelloId,
+              memberId: member.trelloId
+            });
+          }
+        } else {
+          logger.info(`Member ${assignment.username} is already assigned to task ${assignment.taskName}`, {
             taskId: task.trelloId,
             memberId: member.trelloId
           });

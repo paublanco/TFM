@@ -8,7 +8,10 @@ import { UserData, ProjectData } from './types';
 import { validateUserInput } from '../utils/inputValidation';
 import { randomUUID } from 'crypto';
 import { PlanningAgent } from '../agents/PlanningAgent';
-import { PDDLExtractorAgent } from '../agents/PDDLExtractorAgent';
+// import { PDDLExtractorAgent } from '../agents/PDDLExtractorAgent';
+import { GeneralLanguageAgent } from '../agents/GeneralLanguageAgent';
+import { TrelloTasks } from '../utils/TrelloTasks';
+import { PDDLProblemGenerator } from '../utils/PDDLProblemGenerator';
 
 export class Project {
   // Global configuration: chatId mapping shared across all bots
@@ -20,7 +23,8 @@ export class Project {
   private configAgent: ConfigAgent | null = null;
   private intentionAgent: IntentionAgent | null = null;
   private planningAgent: PlanningAgent | null = null;
-  private pddlAgent: PDDLExtractorAgent | null = null;
+  // private pddlAgent: PDDLExtractorAgent | null = null;
+  private languageAgent: GeneralLanguageAgent | null = null;
   private statement: string = '';
 
   private constructor(chatId: number) {
@@ -35,7 +39,8 @@ export class Project {
       this.configAgent = new ConfigAgent(config);
       this.intentionAgent = new IntentionAgent(config);
       this.planningAgent = new PlanningAgent(config);
-      this.pddlAgent = new PDDLExtractorAgent(config);
+      // this.pddlAgent = new PDDLExtractorAgent(config);
+      this.languageAgent = new GeneralLanguageAgent(config);
     }
 
     // Register this project instance globally
@@ -473,25 +478,37 @@ export class Project {
     messageId: number,
     sanitizedText: string,
   ): Promise<void> {
-    if (!this.pddlAgent) {
+    if (!this.languageAgent) {
       await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
         reply_parameters: { message_id: messageId }
       });
       return;
     }
 
-    await ctx.telegram.sendMessage(chatId, "D'acord, això pot trigart una estona. Començo a treballar. Tingues paciència, si us plau"); 
+    await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
+    const trelloTasks = new TrelloTasks();
+    try {
+      await trelloTasks.initialize();
+      await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId);
+      const tasks = await trelloTasks.getTasks();
+      await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId);
+      const problem = PDDLProblemGenerator.generatePDDLProblem(tasks);
+      const plan = PDDLProblemGenerator.solvePDDLProblem(problem, '../utils/first-domain.pddl');
+      await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId);
+      await trelloTasks.applyPlan(tasks, plan);
+      await this.sayInChat("I've finished the planification and updated the Trello board. For the moment I'm only able to assign users to tasks. Please review them in Trello.", sanitizedText, ctx, chatId);
+    } finally {
+      await trelloTasks.close();
+    }
+  }
 
-    const response = await this.pddlAgent.askPDDL(
+  private async sayInChat(message: string, sanitizedText: string, ctx: Context, chatId: number) {
+    const response = await this.languageAgent!.askMessage(
+      message,
       sanitizedText
     );
 
-    await ctx.telegram.sendMessage(chatId, "Aquí tens el PDDL generat a partir del panell de Trello");
-    
-    // Send the user message to Telegram
-    await ctx.telegram.sendMessage(chatId, response.content, {
-      reply_parameters: { message_id: messageId }
-    });
+    await ctx.telegram.sendMessage(chatId, response.content);
   }
 
   /**
