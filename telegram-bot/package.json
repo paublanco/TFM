@@ -13,7 +13,9 @@
     "format": "prettier --write \"src/**/*.ts\"",
     "get-tasks": "ts-node src/utils/TrelloTasks.ts",
     "get-tasks:debug": "node --inspect -r ts-node/register src/utils/TrelloTasks.ts",
-    "test-planner": "ts-node src/utils/PDDLPlanner.ts"
+    "test-planner": "ts-node src/utils/PDDLPlanner.ts",
+    "test-pddl": "ts-node src/utils/PDDLProblemGenerator.ts",
+    "test-pddl:debug": "node --inspect -r ts-node/register src/utils/PDDLProblemGenerator.ts"
   },
   "keywords": [
     "telegram",

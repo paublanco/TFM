@@ -50,4 +50,38 @@ export class PDDLProblemGenerator {
 
         return output;
     }
+
+    public static solvePDDLByFiles(
+        problemFileName: string,
+        domainFileName: string,
+        resultFileName: string
+    ): string {
+        const dirPath = __dirname;
+        const problemPath = path.join(dirPath, problemFileName);
+        const domainPath = path.join(dirPath, domainFileName);
+        const resultPath = path.join(dirPath, resultFileName);
+
+        // Execute the enhsp-20.jar
+        const jarPath = path.join(dirPath, 'enhsp-20.jar');
+        // const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -h hmrp -delta 1.0`;
+        const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -wh 1.0 -h blind -d 1.0 -sp "${resultPath}"`;
+
+        const output = execSync(command, { encoding: 'utf-8' });
+
+        return output;
+    }
+
+}
+
+// Test function to run from command line
+function testPDDL() {
+    // const res = PDDLProblemGenerator.solvePDDLByFiles('problem12.pddl', 'domain_12.pddl');
+    // const res = PDDLProblemGenerator.solvePDDLByFiles('durative-problem.pddl', 'durative-domain.pddl');
+    const res = PDDLProblemGenerator.solvePDDLByFiles('full-problem.pddl', 'full-domain.pddl', "plan.txt");
+    console.log(res);
+}
+
+// Run test if this file is executed directly
+if (require.main === module) {
+    testPDDL();
 }

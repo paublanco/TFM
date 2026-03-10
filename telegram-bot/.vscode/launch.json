@@ -27,6 +27,15 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "get-tasks:debug"],
       "console": "integratedTerminal"
+    },
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "Debug Test PDDL",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "test-pddl:debug"],
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
     }
   ]
 }
