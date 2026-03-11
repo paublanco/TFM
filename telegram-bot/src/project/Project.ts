@@ -299,7 +299,7 @@ export class Project {
       const askerUser = ctx.from ? this.activeUsers.get(ctx.from.id) : undefined;
       const intentionResponse = await this.intentionAgent.askIntention(sanitizedText, botUserName);
 
-      if (intentionResponse.validIntention || intentionResponse.intention === 'OTHER') {
+      if (!intentionResponse.validIntention || intentionResponse.intention === 'OTHER') {
         const fallbackMessage = 'Sorry, I could not process your message.';
         await ctx.telegram.sendMessage(chatId, intentionResponse.userMessage || fallbackMessage, {
           reply_parameters: { message_id: messageId }

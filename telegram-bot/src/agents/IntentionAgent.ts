@@ -78,7 +78,7 @@ export class IntentionAgent extends LLM {
 
     const intentionMatch = content.match(/<intention>([\s\S]*?)<\/intention>/);
     let intention: INTENTIONS | undefined;
-    let validIntention = true;
+    let validIntention = false;
 
     if (intentionMatch) {
       const intentionText = intentionMatch[1].trim().toUpperCase();
@@ -87,7 +87,7 @@ export class IntentionAgent extends LLM {
 
       if (isValidIntention) {
         intention = intentionText as INTENTIONS;
-        validIntention = false;
+        validIntention = true;
       } else {
         logger.warn('Invalid intention value in LLM response', {
           intentionText,
