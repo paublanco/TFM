@@ -493,7 +493,7 @@ export class Project {
       const tasks = await trelloTasks.getTasks();
       await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId);
       const problem = PDDLProblemGenerator.generatePDDLProblem(tasks);
-      const plan = PDDLProblemGenerator.solvePDDLProblem(problem, '../utils/first-domain.pddl');
+      const plan = await PDDLProblemGenerator.solvePDDLProblem(problem, '../utils/first-domain.pddl');
       await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId);
       await trelloTasks.applyPlan(tasks, plan);
       await this.sayInChat("I've finished the planification and updated the Trello board. For the moment I'm only able to assign users to tasks. Please review them in Trello.", sanitizedText, ctx, chatId);

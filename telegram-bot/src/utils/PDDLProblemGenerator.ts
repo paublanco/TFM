@@ -1,7 +1,10 @@
 import { ProblemInfo } from "./TrelloTasks";
 import * as fs from "fs";
 import * as path from "path";
-import { execSync } from "child_process";
+import { exec } from "child_process";
+import { promisify } from "util";
+
+const execAsync = promisify(exec);
 
 export class PDDLProblemGenerator {
     public static generatePDDLProblem(problem: ProblemInfo): string {
@@ -30,11 +33,11 @@ export class PDDLProblemGenerator {
         return template;
     }
 
-    public static solvePDDLProblem(
+    public static async solvePDDLProblem(
         problemContent: string,
         domainFileName: string,
         problemFileName: string = 'pau-trello-problem.pddl'
-    ): string {
+    ): Promise<string> {
         const dirPath = __dirname;
         const problemPath = path.join(dirPath, problemFileName);
         const domainPath = path.join(dirPath, domainFileName);
@@ -46,16 +49,16 @@ export class PDDLProblemGenerator {
         const jarPath = path.join(dirPath, 'enhsp-20.jar');
         const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}"`;
 
-        const output = execSync(command, { encoding: 'utf-8' });
+        const { stdout } = await execAsync(command);
 
-        return output;
+        return stdout;
     }
 
-    public static solvePDDLByFiles(
+    public static async solvePDDLByFiles(
         problemFileName: string,
         domainFileName: string,
         resultFileName: string
-    ): string {
+    ): Promise<string> {
         const dirPath = __dirname;
         const problemPath = path.join(dirPath, problemFileName);
         const domainPath = path.join(dirPath, domainFileName);
@@ -66,18 +69,18 @@ export class PDDLProblemGenerator {
         // const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -h hmrp -delta 1.0`;
         const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -wh 1.0 -h blind -d 1.0 -sp "${resultPath}"`;
 
-        const output = execSync(command, { encoding: 'utf-8' });
+        const { stdout } = await execAsync(command);
 
-        return output;
+        return stdout;
     }
 
 }
 
 // Test function to run from command line
-function testPDDL() {
-    // const res = PDDLProblemGenerator.solvePDDLByFiles('problem12.pddl', 'domain_12.pddl');
-    // const res = PDDLProblemGenerator.solvePDDLByFiles('durative-problem.pddl', 'durative-domain.pddl');
-    const res = PDDLProblemGenerator.solvePDDLByFiles('full-problem.pddl', 'full-domain.pddl', "plan.txt");
+async function testPDDL() {
+    // const res = await PDDLProblemGenerator.solvePDDLByFiles('problem12.pddl', 'domain_12.pddl');
+    // const res = await PDDLProblemGenerator.solvePDDLByFiles('durative-problem.pddl', 'durative-domain.pddl');
+    const res = await PDDLProblemGenerator.solvePDDLByFiles('full-problem.pddl', 'full-domain.pddl', "plan.txt");
     console.log(res);
 }
 
