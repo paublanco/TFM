@@ -13,19 +13,19 @@
         
         (free ?s - student)
         (assigned ?t - task ?s - student)
-
-        ;; Nou predicat per saber si l'sprint està en marxa
         (sprint-active)
+        
+        ;; NOU: Etiqueta per saber qui s'ha de reiniciar la motxilla
+        (needs-reset ?s - student)
     )
 
     (:functions
         (task-cost ?t - task)
         (time-spent ?t - task)
 
-        ;; Noves funcions per gestionar els Sprints
-        (sprint-duration)          ;; Durada fixa màxima de l'sprint
-        (sprint-time-elapsed)      ;; Rellotge intern del sprint actual
-        (sprint-count)             ;; Comptador d'sprints totals
+        (student-capacity ?s - student)
+        (student-points-spent ?s - student)
+        (sprint-count)
     )
 
     ;; --- LÒGICA D'SPRINT ---
@@ -35,8 +35,24 @@
         :precondition (not (sprint-active))
         :effect (and 
             (sprint-active)
-            (assign (sprint-time-elapsed) 0) ;; Reiniciem el rellotge de l'sprint
-            (increase (sprint-count) 1)      ;; Sumem 1 al total d'sprints
+            (increase (sprint-count) 1)
+            ;; Ara fem un forall lògic (que no falla a l'ENHSP)
+            (forall (?s - student)
+                (needs-reset ?s)
+            )
+        )
+    )
+
+    ;; NOVA ACCIÓ: Cada estudiant posa la seva motxilla a 0
+    (:action reset-capacity
+        :parameters (?s - student)
+        :precondition (and 
+            (sprint-active)
+            (needs-reset ?s)
+        )
+        :effect (and
+            (not (needs-reset ?s))
+            (assign (student-points-spent ?s) 0)
         )
     )
 
@@ -44,17 +60,9 @@
         :parameters ()
         :precondition (and 
             (sprint-active)
-            ;; Per tancar un sprint, cap estudiant pot estar a mitges amb una tasca
             (forall (?s - student) (free ?s))
         )
         :effect (not (sprint-active))
-    )
-
-    ;; Aquest procés fa avançar el rellotge global de l'sprint mentre estigui obert
-    (:process sprint-timer
-        :parameters ()
-        :precondition (sprint-active)
-        :effect (increase (sprint-time-elapsed) (* #t 1.0))
     )
 
     ;; --- LÒGICA DE TASQUES ---
@@ -62,15 +70,14 @@
     (:action start-task
         :parameters (?t - task ?s - student)
         :precondition (and
-            (sprint-active)     ;; Només es pot treballar dins d'un sprint
+            (sprint-active)
+            (not (needs-reset ?s)) ;; <--- NOU: Cal haver fet el reset abans d'agafar feina
             (not-started ?t)
             (free ?s)
             (forall (?dep - task)
                 (or (not (depends-on ?t ?dep)) (completed ?dep))
             )
-            ;; LA REGLA D'OR: El temps ja gastat d'sprint + el que costa la tasca 
-            ;; no pot superar la durada total de l'sprint.
-            (<= (+ (sprint-time-elapsed) (task-cost ?t)) (sprint-duration))
+            (<= (+ (student-points-spent ?s) (task-cost ?t)) (student-capacity ?s))
         )
         :effect (and
             (not (not-started ?t))
@@ -78,6 +85,7 @@
             (not (free ?s))
             (assigned ?t ?s)
             (assign (time-spent ?t) 0)
+            (increase (student-points-spent ?s) (task-cost ?t))
         )
     )
 

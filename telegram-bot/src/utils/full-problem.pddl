@@ -1,4 +1,4 @@
-(define (problem sprint-planning)
+(define (problem points-capacity)
     (:domain student-sprints-pddlplus)
 
     (:objects
@@ -26,12 +26,17 @@
         (= (time-spent t3) 0.0)
         (= (time-spent t4) 0.0)
         
-        ;; Configuració inicial de l'Sprint
-        (= (sprint-duration) 10.0)
-        (= (sprint-time-elapsed) 0.0)
+        ;; Nova configuració: Capacitat per estudiant
+        (= (student-capacity s1) 10.0)
+        (= (student-capacity s2) 5.0)
+        
+        ;; Inicialitzem a 0 els punts gastats
+        (= (student-points-spent s1) 0.0)
+        (= (student-points-spent s2) 0.0)
+        
         (= (sprint-count) 0)
         
-        ;; Dependències (T2 va després de T1, T4 va després de T3)
+        ;; Dependències
         (depends-on t2 t1)
         (depends-on t4 t3)
     )
@@ -45,6 +50,5 @@
         )
     )
 
-    ;; L'objectiu ara és minimitzar la quantitat d'Sprints!
     (:metric minimize (sprint-count))
 )
