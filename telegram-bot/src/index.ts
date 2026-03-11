@@ -7,13 +7,10 @@ import { Project } from './project/Project';
 const bots: ChatBot[] = [];
 
 async function startBots() {
-  // Initialize projects from disk
-  await Project.initialize();
-  
   // Create the main bot
   const mainBot = new ChatBot(env.TELEGRAM_BOT_TOKEN);
   bots.push(mainBot);
-
+  
   // Launch all bots
   for (const bot of bots) {
     await bot.launch();

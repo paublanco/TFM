@@ -10,7 +10,12 @@
     "build": "tsc",
     "watch": "tsc --watch",
     "lint": "eslint src --ext .ts",
-    "format": "prettier --write \"src/**/*.ts\""
+    "format": "prettier --write \"src/**/*.ts\"",
+    "get-tasks": "ts-node src/utils/TrelloTasks.ts",
+    "get-tasks:debug": "node --inspect -r ts-node/register src/utils/TrelloTasks.ts",
+    "test-planner": "ts-node src/utils/PDDLPlanner.ts",
+    "test-pddl": "ts-node src/utils/PDDLProblemGenerator.ts",
+    "test-pddl:debug": "node --inspect -r ts-node/register src/utils/PDDLProblemGenerator.ts"
   },
   "keywords": [
     "telegram",
@@ -21,6 +26,7 @@
   "license": "MIT",
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
+    "@modelcontextprotocol/sdk": "^1.27.0",
     "dotenv": "^16.4.5",
     "telegraf": "^4.16.1",
     "winston": "^3.19.0",

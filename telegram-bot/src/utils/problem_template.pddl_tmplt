@@ -1,0 +1,20 @@
+(define (problem plan_1)
+  (:domain simple_domain)
+
+  (:objects
+    TASKS - task
+    PERSONS - person
+  )
+
+  (:init
+    FREE_PERSONS
+    PREDECESSORS
+    INITIALLY_COMPLETED
+  )
+
+  (:goal
+    (and
+      GOAL_COMPLETED
+    )
+  )
+)

@@ -1,5 +1,6 @@
-import { LLM, ILLMConfig, ILLMResponse } from './LLM';
+import { ILLMResponse, LLMProvider } from './LLM';
 import { logger } from '../config/logger';
+import { IMCPProvider } from './MCPProvider';
 
 export interface GeminiConfig {
   apiKey: string;
@@ -12,15 +13,15 @@ export interface GeminiConfig {
  * Note: Requires '@google/generative-ai' package installed:
  * npm install @google/generative-ai
  */
-export class Gemini extends LLM {
+export class Gemini implements LLMProvider {
+  private static totalTokensAccumulated: number = 0;
   private apiKey: string;
   private model: string;
   // Placeholder for the client - will be initialized when @google/generative-ai is installed
   private client: any = null;
   private initialized: boolean = false;
 
-  constructor(geminiConfig: GeminiConfig, llmConfig: ILLMConfig) {
-    super(llmConfig);
+  constructor(geminiConfig: GeminiConfig) {
     this.apiKey = geminiConfig.apiKey;
     this.model = geminiConfig.model || 'gemini-pro';
     
@@ -51,14 +52,14 @@ export class Gemini extends LLM {
   /**
    * Send a request to Gemini API
    */
-  async ask(prompt: string): Promise<ILLMResponse> {
+  async ask(prompt: string, systemPrompt: string, mcps?: IMCPProvider[]): Promise<ILLMResponse> {
     if (!this.initialized || !this.client) {
       logger.warn('Gemini LLM not initialized - returning placeholder response');
       return this.getPlaceholderResponse();
     }
 
     try {
-      return await this.callGeminiAPI(prompt);
+      return await this.callGeminiAPI(prompt, systemPrompt, mcps);
     } catch (error) {
       logger.error('Error calling Gemini API', {
         error: error instanceof Error ? error.message : String(error)
@@ -70,40 +71,115 @@ export class Gemini extends LLM {
   /**
    * Call Gemini API with system instruction and user prompt
    */
-  private async callGeminiAPI(userPrompt: string): Promise<ILLMResponse> {
+  private async callGeminiAPI(userPrompt: string, systemPrompt: string, mcps?: IMCPProvider[]): Promise<ILLMResponse> {
     try {
-      // Get the generative model with system instruction
-      const model = this.client.getGenerativeModel({ 
-        model: this.model,
-        systemInstruction: this.systemPrompt
-      });
+      // Build tools array from MCP providers
+      const geminiTools: any[] = [];
+      const toolRegistry = new Map<string, { client: any; toolName: string }>();
 
-      // Generate content with user prompt only
-      const result = await model.generateContent(userPrompt);
-      const response = await result.response;
+      if (mcps && mcps.length > 0) {
+        for (const mcp of mcps) {
+          geminiTools.push(...mcp.tools);
+          for (const [toolName, toolRef] of mcp.toolRegistry.entries()) {
+            toolRegistry.set(toolName, toolRef);
+          }
+        }
+      }
+
+      // Get the generative model with system instruction
+      const modelConfig: any = { 
+        model: this.model,
+        systemInstruction: systemPrompt
+      };
+
+      if (geminiTools.length > 0) {
+        modelConfig.tools = [{ functionDeclarations: geminiTools }];
+      }
+
+      const model = this.client.getGenerativeModel(modelConfig);
+
+      // Start chat for potential tool handling
+      let chat = model.startChat();
+
+      // Send initial message
+      let result = await chat.sendMessage(userPrompt);
+      let response = result.response;
+
+      // Handle tool calls in a loop
+      let functionCalls = response.functionCalls();
+      while (functionCalls && functionCalls.length > 0) {
+        logger.debug(`Pending functionCalls: ${functionCalls.length}`);
+
+        const functionCall = functionCalls[0];
+        const { name, args } = functionCall;
+
+        logger.debug(`Gemini requested tool: ${name}`, { args });
+
+        const target = toolRegistry.get(name);
+        if (!target) {
+          logger.warn(`Unknown tool requested: ${name}`);
+          result = await chat.sendMessage([
+            {
+              functionResponse: {
+                name,
+                response: {
+                  output: `Unknown tool: ${name}`,
+                },
+              },
+            },
+          ]);
+          response = result.response;
+          functionCalls = response.functionCalls();
+          continue;
+        }
+
+        // Call the MCP tool
+        const mcpResult = await target.client.callTool({
+          name: target.toolName,
+          arguments: args as any,
+        });
+
+        const toolOutput = mcpResult.content
+          .map((c: any) => (c.type === "text" ? c.text : ""))
+          .join("\n");
+        
+        logger.debug(`Tool response: ${name}`, toolOutput);
+
+        // Send tool response back to the chat
+        result = await chat.sendMessage([
+          {
+            functionResponse: {
+              name,
+              response: { output: toolOutput },
+            },
+          },
+        ]);
+
+        response = result.response;
+        functionCalls = response.functionCalls();
+      }
 
       // Extract token usage information
       const usageMetadata = response.usageMetadata || {};
       const inputTokens = usageMetadata.promptTokenCount || 0;
       const outputTokens = usageMetadata.candidatesTokenCount || 0;
       const callTotalTokens = inputTokens + outputTokens;
-
-      // Update total tokens used
-      this.totalTokensUsed += callTotalTokens;
+      Gemini.totalTokensAccumulated += callTotalTokens;
 
       // Log token usage
       logger.debug('Gemini API response received', {
         inputTokens,
         outputTokens,
         callTotalTokens,
-        totalTokensUsed: this.totalTokensUsed
+        totalTokensAccumulated: Gemini.totalTokensAccumulated
       });
 
       return {
         content: response.text(),
         inputTokens,
         outputTokens,
-        totalTokens: callTotalTokens
+        totalTokens: callTotalTokens,
+        totalTokensAccumulated: Gemini.totalTokensAccumulated
       };
     } catch (error) {
       logger.error('Gemini API call failed', {
@@ -123,7 +199,8 @@ export class Gemini extends LLM {
       content: 'Gemini LLM is not properly configured. Please install @google/generative-ai package and set GEMINI_API_KEY environment variable.',
       inputTokens: 0,
       outputTokens: 0,
-      totalTokens: 0
+      totalTokens: 0,
+      totalTokensAccumulated: Gemini.totalTokensAccumulated
     };
   }
 

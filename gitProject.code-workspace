@@ -2,6 +2,9 @@
 	"folders": [
 		{
 			"path": "telegram-bot"
+		},
+		{
+			"path": "PDDL"
 		}
 	],
 	"settings": {}

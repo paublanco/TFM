@@ -12,6 +12,7 @@ export interface ProjectsIndex {
  */
 export interface ProjectData {
   id: number;
+  statement?: string;
   users: Array<ProjectUserData>;
 }
 
