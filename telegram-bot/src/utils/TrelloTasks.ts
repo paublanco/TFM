@@ -471,7 +471,7 @@ export class TrelloTasks {
       console.log("Tasks: ", tasks);
       const problem = PDDLProblemGenerator.generatePDDLProblem(tasks);
       console.log("Domain:", problem);
-      const plan = PDDLProblemGenerator.solvePDDLProblem(problem, 'first-domain.pddl');
+      const plan = await PDDLProblemGenerator.solvePDDLProblem(problem, 'first-domain.pddl');
       console.log("Plan:", plan);
       await trelloTasks.applyPlan(tasks, plan);
       console.log("Plan applied");
