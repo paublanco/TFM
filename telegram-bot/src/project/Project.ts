@@ -12,6 +12,7 @@ import { PlanningAgent } from '../agents/PlanningAgent';
 import { GeneralLanguageAgent } from '../agents/GeneralLanguageAgent';
 import { TrelloTasks } from '../utils/TrelloTasks';
 import { PDDLProblemGenerator } from '../utils/PDDLProblemGenerator';
+import { Message } from '@telegraf/types';
 
 export class Project {
   // Global configuration: chatId mapping shared across all bots
@@ -475,40 +476,43 @@ export class Project {
   private async handlePDDLIntention(
     ctx: Context,
     chatId: number,
-    messageId: number,
-    sanitizedText: string,
+    messageId: number | undefined,
+    sanitizedText: string
   ): Promise<void> {
     if (!this.languageAgent) {
-      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
-        reply_parameters: { message_id: messageId }
-      });
+      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
       return;
     }
 
-    await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
+    const msg = await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
     const trelloTasks = new TrelloTasks();
     try {
       await trelloTasks.initialize();
-      await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId);
+      await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
       const tasks = await trelloTasks.getTasks();
-      await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId);
+      await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, msg!.message_id);
       const problem = PDDLProblemGenerator.generatePDDLProblem(tasks);
       const plan = await PDDLProblemGenerator.solvePDDLProblem(problem, '../utils/first-domain.pddl');
-      await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId);
+      await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
       await trelloTasks.applyPlan(tasks, plan);
-      await this.sayInChat("I've finished the planification and updated the Trello board. For the moment I'm only able to assign users to tasks. Please review them in Trello.", sanitizedText, ctx, chatId);
+      await this.sayInChat("I've finished the planification and updated the Trello board. For the moment I'm only able to assign users to tasks. Please review them in Trello.", sanitizedText, ctx, chatId, msg!.message_id);
     } finally {
       await trelloTasks.close();
     }
   }
 
-  private async sayInChat(message: string, sanitizedText: string, ctx: Context, chatId: number) {
+  private async sayInChat(message: string, sanitizedText: string, ctx: Context, chatId: number, edit_msgId?: number): Promise<Message.TextMessage | undefined> {
     const response = await this.languageAgent!.askMessage(
       message,
       sanitizedText
     );
 
-    await ctx.telegram.sendMessage(chatId, response.content);
+    if (edit_msgId) {
+      await ctx.telegram.editMessageText(chatId, edit_msgId, undefined, response.content);
+      return undefined;
+    }
+
+    return await ctx.telegram.sendMessage(chatId, response.content);
   }
 
   /**
@@ -531,20 +535,8 @@ export class Project {
       case 'help':
         await this.handleHelp(ctx);
         break;
-      case 'echo':
-        await this.handleEcho(ctx, text);
-        break;
-      case 'echo-me':
-        await this.handleEchoMe(ctx, text);
-        break;
-      case 'count':
-        await this.handleCount(ctx);
-        break;
-      case 'admins':
-        await this.handleAdmins(ctx);
-        break;
-      case 'active':
-        await this.handleActive(ctx);
+      case 'plan':
+        await this.handlePlanning(ctx, this.chatId);
         break;
       default:
         logger.warn('Unknown command', { command, chatId: this.chatId });
@@ -560,91 +552,12 @@ export class Project {
 Available commands:
 /start - Start the bot
 /help - Show this help
-/echo <text> - Repeat the text you send
-/echo-me <text> - Send the text to your private chat
-/count - Count total members in the group (requires bot to be admin)
-/admins - List group administrators
-/active - List active users tracked by the bot
+/plan - Generate a plan for the project
     `);
   }
 
-  private async handleEcho(ctx: Context, text: string): Promise<void> {
-    if (text) {
-      await ctx.reply(`Echo: ${text}`);
-    } else {
-      await ctx.reply('Please send text after /echo');
-    }
+  private async handlePlanning(ctx: Context, chatId: number,): Promise<void> {
+    await this.handlePDDLIntention(ctx, chatId, undefined, "I want to generate a plan for the project, feedback in english");
   }
 
-  private async handleEchoMe(ctx: Context, text: string): Promise<void> {
-    if (!text) {
-      await ctx.reply('Please send text after /echo-me');
-      return;
-    }
-
-    const userId = ctx.from?.id;
-    if (!userId) {
-      logger.warn('Failed to send private echo: missing user ID', {
-        chatId: this.chatId
-      });
-      return;
-    }
-
-    try {
-      await ctx.telegram.sendMessage(userId, `Echo: ${text}`);
-      await ctx.reply('Sent to your private chat if available.');
-    } catch (error) {
-      logger.warn('Failed to send private echo', {
-        error: error instanceof Error ? error.message : String(error),
-        chatId: this.chatId,
-        userId
-      });
-    }
-  }
-
-  private async handleCount(ctx: Context): Promise<void> {
-    try {
-      const count = await ctx.getChatMembersCount();
-      await ctx.reply(`Total members in this group: ${count}`);
-    } catch (error) {
-      logger.error('Failed to count members', {
-        error: error instanceof Error ? error.message : String(error),
-        chatId: this.chatId,
-        userId: ctx.from?.id
-      });
-
-      await ctx.reply('Error: I need to be an administrator to count members or this command only works in groups.');
-    }
-  }
-
-  private async handleAdmins(ctx: Context): Promise<void> {
-    try {
-      const admins = await ctx.getChatAdministrators();
-      const adminList = admins.map(admin => {
-        const user = admin.user;
-        return `- ${user.first_name}${user.last_name ? ' ' + user.last_name : ''}${user.username ? ' (@' + user.username + ')' : ''}`;
-      }).join('\n');
-      await ctx.reply(`Group administrators:\n${adminList}`);
-    } catch (error) {
-      logger.error('Failed to get administrators', {
-        error: error instanceof Error ? error.message : String(error),
-        chatId: this.chatId,
-        userId: ctx.from?.id
-      });
-      await ctx.reply('Error: This command only works in groups.');
-    }
-  }
-
-  private async handleActive(ctx: Context): Promise<void> {
-    if (this.activeUsers.size === 0) {
-      await ctx.reply('No active users tracked yet. Users will be tracked as they send messages.');
-      return;
-    }
-
-    const userList = Array.from(this.activeUsers.values())
-      .map(user => `- ${user.telegram.first_name}${user.telegram.last_name ? ' ' + user.telegram.last_name : ''}${user.telegram.username ? ' (@' + user.telegram.username + ')' : ''} (last seen: ${user.last_seen.toLocaleString()})`)
-      .join('\n');
-
-    await ctx.reply(`Active users (${this.activeUsers.size}):\n${userList}`);
-  }
 }
