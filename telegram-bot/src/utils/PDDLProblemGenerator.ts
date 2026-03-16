@@ -9,26 +9,35 @@ const execAsync = promisify(exec);
 export class PDDLProblemGenerator {
     public static generatePDDLProblem(problem: ProblemInfo): string {
         const tasks = problem.tasks.map(task => task.name).join(' ');
-        const persons = problem.members.map(member => member.trelloUsername).join(' ');
-        const freePersons = problem.members.map(member => `(free ${member.trelloUsername})`).join('\n');
+        const students = problem.members.map(member => member.trelloUsername).join(' ');
+        const non_started_tasks = problem.tasks
+            .filter(task => !task.dueComplete)
+            .map(task => `(not-started ${task.name})`)
+            .join('\n');
+        const taskCosts = problem.tasks.map(task => `(= (task-cost ${task.name}) ${task.estimate})`).join('\n'); 
+        const studentCapacity = problem.members.map(member => `(= (student-capacity ${member.trelloUsername}) ${member.capacity})`).join('\n'); 
+        const studentPointsSpent = problem.members.map(member => `(= (student-points-spent ${member.trelloUsername}) 0)`).join('\n');
         const predecessors = problem.tasks
             .filter(task => task.predecessors.length > 0)
-            .map(task => task.predecessors.map(pred => `(is_predecessor ${task.name} ${pred})`).join('\n'))
+            .map(task => task.predecessors.map(pred => `(depends-on ${task.name} ${pred})`).join('\n'))
             .join('\n');
         const initiallyCompleted = problem.tasks
             .filter(task => task.dueComplete)
             .map(task => `(completed ${task.name})`)
             .join('\n');
-        const goal_completed = problem.tasks.map(task => `(completed ${task.name})`).join('\n');
+        const goalCompleted = problem.tasks.map(task => `(completed ${task.name})`).join('\n');
 
         const templatePath = path.join(__dirname, 'problem_template.pddl_tmplt');
         let template = fs.readFileSync(templatePath, 'utf-8');
         template = template.replace('TASKS', tasks);
-        template = template.replace('PERSONS', persons);
-        template = template.replace('FREE_PERSONS', freePersons);
+        template = template.replace('STUDENTS', students);
+        template = template.replace('NON_STARTED_TASKS', non_started_tasks);
+        template = template.replace('TASK_COSTS', taskCosts);
+        template = template.replace('STUDENT_CAPACITY', studentCapacity);
+        template = template.replace('STUDENT_POINTS_SPENT', studentPointsSpent);
         template = template.replace('PREDECESSORS', predecessors);
         template = template.replace('INITIALLY_COMPLETED', initiallyCompleted);
-        template = template.replace('GOAL_COMPLETED', goal_completed);
+        template = template.replace('GOAL_COMPLETED', goalCompleted);
 
         return template;
     }
@@ -36,22 +45,26 @@ export class PDDLProblemGenerator {
     public static async solvePDDLProblem(
         problemContent: string,
         domainFileName: string,
-        problemFileName: string = 'pau-trello-problem.pddl'
+        problemFileName: string = 'pau-trello-problem.pddl',
+        solutionFileName: string = 'plan.txt'
     ): Promise<string> {
         const dirPath = __dirname;
         const problemPath = path.join(dirPath, problemFileName);
         const domainPath = path.join(dirPath, domainFileName);
+        const solutionPath = path.join(dirPath, solutionFileName);
 
         // Save the problem to file
         fs.writeFileSync(problemPath, problemContent, 'utf-8');
 
         // Execute the enhsp-20.jar
         const jarPath = path.join(dirPath, 'enhsp-20.jar');
-        const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}"`;
+        const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -sp "${solutionPath}" -h blind`;
+        // const command = `java -Xmx4g -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -h hmrp -delta 1.0`; // -sp "${solutionPath}"`;
+        // const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -wh 1.0 -h blind -d 1.0`; // -sp "${solutionPath}"`;
 
-        const { stdout } = await execAsync(command);
+        await execAsync(command);
 
-        return stdout;
+        return fs.readFileSync(solutionPath, 'utf-8');
     }
 
     public static async solvePDDLByFiles(
@@ -66,8 +79,9 @@ export class PDDLProblemGenerator {
 
         // Execute the enhsp-20.jar
         const jarPath = path.join(dirPath, 'enhsp-20.jar');
-        // const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -h hmrp -delta 1.0`;
-        const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -wh 1.0 -h blind -d 1.0 -sp "${resultPath}"`;
+        const command = `java -Xmx4g -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -sp "${resultPath}" -h blind`;
+        // const command = `java -Xmx4g -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -h hmrp -delta 1.0 -sp "${resultPath}"`;
+        // const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -wh 1.0 -h blind -d 1.0 -sp "${resultPath}"`;
 
         const { stdout } = await execAsync(command);
 
@@ -78,9 +92,8 @@ export class PDDLProblemGenerator {
 
 // Test function to run from command line
 async function testPDDL() {
-    // const res = await PDDLProblemGenerator.solvePDDLByFiles('problem12.pddl', 'domain_12.pddl');
-    // const res = await PDDLProblemGenerator.solvePDDLByFiles('durative-problem.pddl', 'durative-domain.pddl');
-    const res = await PDDLProblemGenerator.solvePDDLByFiles('full-problem.pddl', 'full-domain.pddl', "plan.txt");
+    // const res = await PDDLProblemGenerator.solvePDDLByFiles('full-problem.pddl', 'full-domain.pddl', "plan.txt");
+    const res = await PDDLProblemGenerator.solvePDDLByFiles('pau-trello-problem.pddl', 'full-domain.pddl', "plan-test.txt");
     console.log(res);
 }
 

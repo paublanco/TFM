@@ -1,15 +1,20 @@
 (define (problem plan_1)
-  (:domain simple_domain)
+  (:domain student-sprints-pddlplus)
 
   (:objects
     TASKS - task
-    PERSONS - person
+    STUDENTS - student
   )
 
   (:init
-    FREE_PERSONS
+    NON_STARTED_TASKS
+    TASK_COSTS
+    STUDENT_CAPACITY
+    STUDENT_POINTS_SPENT
     PREDECESSORS
     INITIALLY_COMPLETED
+
+    (= (sprint-count) 0)
   )
 
   (:goal
@@ -17,4 +22,6 @@
       GOAL_COMPLETED
     )
   )
+
+  (:metric minimize (sprint-count))
 )

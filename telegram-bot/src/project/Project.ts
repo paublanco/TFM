@@ -490,12 +490,18 @@ export class Project {
       await trelloTasks.initialize();
       await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
       const tasks = await trelloTasks.getTasks();
+      const projectMemberTrelloIds = new Set(
+        Array.from(this.activeUsers.values())
+          .map(user => user.trello?.id)
+          .filter((id): id is string => Boolean(id))
+      );
+      tasks.members = tasks.members.filter(member => projectMemberTrelloIds.has(member.trelloUsername));
       await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, msg!.message_id);
       const problem = PDDLProblemGenerator.generatePDDLProblem(tasks);
-      const plan = await PDDLProblemGenerator.solvePDDLProblem(problem, '../utils/first-domain.pddl');
+      const plan = await PDDLProblemGenerator.solvePDDLProblem(problem, '../utils/full-domain.pddl');
       await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
-      await trelloTasks.applyPlan(tasks, plan);
-      await this.sayInChat("I've finished the planification and updated the Trello board. For the moment I'm only able to assign users to tasks. Please review them in Trello.", sanitizedText, ctx, chatId, msg!.message_id);
+      const sprintsCreated = await trelloTasks.applyPlan(tasks, plan);
+      await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg!.message_id);
     } finally {
       await trelloTasks.close();
     }

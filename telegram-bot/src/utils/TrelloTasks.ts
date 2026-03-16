@@ -13,11 +13,13 @@ export interface Task {
   assigned?: string | null;
   currentMemberIds: string[];
   predecessors: string[];
+  estimate: number;
 }
 
 export interface Member {
   trelloId: string;
   trelloUsername: string;
+  capacity: number;
 }
 
 export interface ProblemInfo {
@@ -325,7 +327,9 @@ export class TrelloTasks {
         dueComplete: card.dueComplete || false,
         assigned: trelloMembers.find(m => m.id === card.idMembers?.[0])?.username || null,
         currentMemberIds: card.idMembers || [],
-        predecessors: metaData['Predecessor'] ? metaData['Predecessor'].split(',').map(p => p.trim()) : []
+        predecessors: metaData['Predecessor'] ? metaData['Predecessor'].split(',').map(p => p.trim()) : [],
+        // TODO: ensure the Estimate is a number and handle parsing errors
+        estimate: metaData['Estimate'] ? parseInt(metaData['Estimate'], 10) : 3
       };
       
       return t;
@@ -333,7 +337,8 @@ export class TrelloTasks {
 
     const members = trelloMembers.map(member => ({
       trelloId: member.id,
-      trelloUsername: member.username
+      trelloUsername: member.username,
+      capacity: 8 // TODO: replace with actual capacity if available, maybe from member metadata or a config file
     }));
 
     return { tasks, members };
@@ -348,103 +353,142 @@ export class TrelloTasks {
    * @param problemInfo - The problem information containing tasks and members
    * @param plannerOutput - The output from the PDDL planner
    */
-  async applyPlan(problemInfo: ProblemInfo, plannerOutput: string): Promise<void> {
+  async applyPlan(problemInfo: ProblemInfo, plannerOutput: string): Promise<number> {
     if (!this.trelloMCP) {
       throw new Error('Trello MCP not initialized. Call initialize() first.');
     }
 
     try {
-      // Extract all assignments from the planner output using regex
-      // Looking for patterns like (assign_task task_name username)
-      const assignmentRegex = /\(assign_task\s+(\S+)\s+(\S+)\)/g;
-      let match;
-      const assignments: { taskName: string; username: string }[] = [];
-
-      while ((match = assignmentRegex.exec(plannerOutput)) !== null) {
-        assignments.push({
-          taskName: match[1],
-          username: match[2]
-        });
+      const boardId = process.env.TRELLO_BOARD_ID;
+      if (!boardId) {
+        throw new Error('TRELLO_BOARD_ID not configured');
       }
 
-      logger.info(`Found ${assignments.length} assignments in planner output`);
+      let sprintCounter = 1;
+      let currentListId: string | null = null;
 
-      // Apply each assignment
-      for (const assignment of assignments) {
-        // Find the task in problemInfo by name
-        const task = problemInfo.tasks.find(t => t.name === assignment.taskName);
-        if (!task) {
-          logger.warn(`Task not found: ${assignment.taskName}`);
+      // Obtenir totes les llistes una sola vegada amb una crida MCP estil callTool
+      const listsResult = await this.trelloMCP.client.callTool({
+        name: 'get_lists',
+        arguments: {} as any,
+      });
+      const listsContent = listsResult.content as any[];
+      const listsText = listsContent
+        .filter((c: any) => c.type === 'text')
+        .map((c: any) => c.text)
+        .join('\n');
+      const allLists: any[] = JSON.parse(listsText);
+
+      const lines = plannerOutput.split('\n');
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+
+        // (start-sprint) → create a new Sprint list
+        if (trimmed === '(start-sprint)') {
+          const listName = `Sprint ${sprintCounter}`;
+          sprintCounter++;
+
+          // Buscar si la llista ja existeix entre totes les llistes obtingudes
+          let existingList = allLists.find((l: any) => l.name === listName);
+
+          if (existingList) {
+            currentListId = existingList.id;
+            logger.info(`Using existing Trello list: ${listName}`, { listId: currentListId });
+          } else {
+            const result = await this.trelloMCP.client.callTool({
+              name: 'add_list_to_board',
+              arguments: { name: listName, boardId } as any,
+            });
+            const content = result.content as any[];
+            const text = content
+              .filter((c: any) => c.type === 'text')
+              .map((c: any) => c.text)
+              .join('\n');
+            const newList = JSON.parse(text);
+            currentListId = newList.id;
+            logger.info(`Created Trello list: ${listName}`, { listId: currentListId });
+            // Afegir la nova llista a allLists per futures iteracions
+            allLists.push(newList);
+          }
           continue;
         }
 
-        // Find the member in problemInfo by username
-        const member = problemInfo.members.find(m => m.trelloUsername === assignment.username);
-        if (!member) {
-          logger.warn(`Member not found: ${assignment.username}`);
-          continue;
-        }
+        // (perform-task t_id mem_id) → assign member and move task to current list
+        const performMatch = trimmed.match(/^\(perform-task\s+(\S+)\s+(\S+)\)$/);
+        if (performMatch) {
+          const taskName = performMatch[1];
+          const memberUsername = performMatch[2];
 
-        // Step 1: Get current members of the card
-        const currentMemberIds = task.currentMemberIds || [];
-        logger.info(`Task ${assignment.taskName} currently has ${currentMemberIds.length} members assigned`);
+          const task = problemInfo.tasks.find(t => t.name === taskName);
+          if (!task) {
+            logger.warn(`Task not found: ${taskName}`);
+            continue;
+          }
 
-        // Step 2: Remove all members that are not the target member
-        for (const currentMemberId of currentMemberIds) {
-          if (currentMemberId !== member.trelloId) {
+          const member = problemInfo.members.find(m => m.trelloUsername === memberUsername);
+          if (!member) {
+            logger.warn(`Member not found: ${memberUsername}`);
+            continue;
+          }
+
+          // Remove all members that are not the target member
+          for (const currentMemberId of task.currentMemberIds) {
+            if (currentMemberId !== member.trelloId) {
+              try {
+                await this.trelloMCP.client.callTool({
+                  name: 'remove_member_from_card',
+                  arguments: { cardId: task.trelloId, memberId: currentMemberId } as any,
+                });
+                logger.info(`Removed member ${currentMemberId} from task ${taskName}`);
+              } catch (error) {
+                logger.error(`Failed to remove member ${currentMemberId} from task ${taskName}`, {
+                  error: error instanceof Error ? error.message : String(error)
+                });
+              }
+            }
+          }
+
+          // Assign the target member if not already assigned
+          if (!task.currentMemberIds.includes(member.trelloId)) {
             try {
               await this.trelloMCP.client.callTool({
-                name: 'remove_member_from_card',
-                arguments: {
-                  cardId: task.trelloId,
-                  memberId: currentMemberId
-                } as any,
+                name: 'assign_member_to_card',
+                arguments: { cardId: task.trelloId, memberId: member.trelloId } as any,
               });
-
-              logger.info(`Removed member ${currentMemberId} from task ${assignment.taskName}`, {
-                taskId: task.trelloId
+              logger.info(`Assigned task ${taskName} to ${memberUsername}`, {
+                taskId: task.trelloId,
+                memberId: member.trelloId
               });
             } catch (error) {
-              logger.error(`Failed to remove member ${currentMemberId} from task ${assignment.taskName}`, {
-                error: error instanceof Error ? error.message : String(error),
-                taskId: task.trelloId,
-                memberId: currentMemberId
+              logger.error(`Failed to assign task ${taskName} to ${memberUsername}`, {
+                error: error instanceof Error ? error.message : String(error)
               });
             }
           }
-        }
 
-        // Step 3: Assign the task to the member if not already assigned
-        if (!currentMemberIds.includes(member.trelloId)) {
-          try {
-            await this.trelloMCP.client.callTool({
-              name: 'assign_member_to_card',
-              arguments: {
-                cardId: task.trelloId,
-                memberId: member.trelloId
-              } as any,
-            });
-
-            logger.info(`Assigned task ${assignment.taskName} to ${assignment.username}`, {
-              taskId: task.trelloId,
-              memberId: member.trelloId
-            });
-          } catch (error) {
-            logger.error(`Failed to assign task ${assignment.taskName} to ${assignment.username}`, {
-              error: error instanceof Error ? error.message : String(error),
-              taskId: task.trelloId,
-              memberId: member.trelloId
-            });
+          // Move card to current sprint list
+          if (currentListId) {
+            try {
+              await this.trelloMCP.client.callTool({
+                name: 'move_card',
+                arguments: { cardId: task.trelloId, listId: currentListId } as any,
+              });
+              logger.info(`Moved task ${taskName} to list ${currentListId}`);
+            } catch (error) {
+              logger.error(`Failed to move task ${taskName} to current sprint list`, {
+                error: error instanceof Error ? error.message : String(error)
+              });
+            }
+          } else {
+            logger.warn(`No current sprint list when processing perform-task for ${taskName}`);
           }
-        } else {
-          logger.info(`Member ${assignment.username} is already assigned to task ${assignment.taskName}`, {
-            taskId: task.trelloId,
-            memberId: member.trelloId
-          });
         }
       }
 
-      logger.info(`Plan application completed. ${assignments.length} assignments processed.`);
+      const sprintsCreated = sprintCounter - 1;
+      logger.info(`Plan application completed. ${sprintsCreated} sprints created.`);
+      return sprintsCreated;
     } catch (error) {
       logger.error('Failed to apply plan to Trello', {
         error: error instanceof Error ? error.message : String(error)
@@ -471,10 +515,10 @@ export class TrelloTasks {
       console.log("Tasks: ", tasks);
       const problem = PDDLProblemGenerator.generatePDDLProblem(tasks);
       console.log("Domain:", problem);
-      const plan = await PDDLProblemGenerator.solvePDDLProblem(problem, 'first-domain.pddl');
+      const plan = await PDDLProblemGenerator.solvePDDLProblem(problem, 'full-domain.pddl');
       console.log("Plan:", plan);
-      await trelloTasks.applyPlan(tasks, plan);
-      console.log("Plan applied");
+      const sprintsCreated = await trelloTasks.applyPlan(tasks, plan);
+      console.log(`Plan applied. ${sprintsCreated} sprints created.`);
     } catch (error) {
       console.error('Error during test:', error instanceof Error ? error.message : String(error));
       process.exit(1);

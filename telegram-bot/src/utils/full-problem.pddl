@@ -1,5 +1,5 @@
 (define (problem points-capacity)
-    (:domain student-sprints-pddlplus)
+    (:domain student-sprints-discrete)
 
     (:objects
         t1 t2 t3 t4 - task
@@ -12,20 +12,12 @@
         (not-started t3)
         (not-started t4)
         
-        (free s1)
-        (free s2)
-        
         ;; Costos de les tasques
         (= (task-cost t1) 5.0)
         (= (task-cost t2) 4.0)
         (= (task-cost t3) 6.0)
         (= (task-cost t4) 5.0)
-        
-        (= (time-spent t1) 0.0)
-        (= (time-spent t2) 0.0)
-        (= (time-spent t3) 0.0)
-        (= (time-spent t4) 0.0)
-        
+               
         ;; Nova configuració: Capacitat per estudiant
         (= (student-capacity s1) 10.0)
         (= (student-capacity s2) 5.0)
