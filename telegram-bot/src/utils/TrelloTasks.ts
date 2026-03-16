@@ -3,6 +3,7 @@ import { logger } from '../config/logger';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PDDLProblemGenerator } from './PDDLProblemGenerator';
+import { ProblemSolver, ProbleSolution } from './ProblemSolver';
 
 export interface Task {
   trelloId: string;
@@ -25,6 +26,7 @@ export interface Member {
 export interface ProblemInfo {
   tasks: Task[];
   members: Member[];
+  maxPath?: number;
 }
 
 export interface RawTrelloCard {
@@ -57,6 +59,7 @@ export interface TrelloList {
 }
 
 export class TrelloTasks {
+
   private trelloMCP: TrelloMCPProvider | null = null;
 
   /**
@@ -497,6 +500,140 @@ export class TrelloTasks {
     }
   }
 
+  async applyGreedyPlan(res: ProbleSolution): Promise<number> {
+    if (!this.trelloMCP) {
+      throw new Error('Trello MCP not initialized. Call initialize() first.');
+    }
+
+    try {
+      const boardId = process.env.TRELLO_BOARD_ID;
+      if (!boardId) {
+        throw new Error('TRELLO_BOARD_ID not configured');
+      }
+
+      const listsResult = await this.trelloMCP.client.callTool({
+        name: 'get_lists',
+        arguments: {} as any,
+      });
+      const listsContent = listsResult.content as any[];
+      const listsText = listsContent
+        .filter((c: any) => c.type === 'text')
+        .map((c: any) => c.text)
+        .join('\n');
+      const allLists: any[] = JSON.parse(listsText);
+
+      const boardMembers = await this.getAllMembers();
+      const memberIdByUsername = new Map(boardMembers.map(member => [member.username, member.id]));
+
+      const allTaskByName = new Map<string, Task>();
+      for (const sprint of res.sprints) {
+        for (const task of sprint.tasks) {
+          allTaskByName.set(task.name, task);
+        }
+      }
+
+      const orderedSprints = [...res.sprints].sort((a, b) => a.sprintNumber - b.sprintNumber);
+
+      for (const sprint of orderedSprints) {
+        const listName = `Sprint ${sprint.sprintNumber}`;
+        let currentList = allLists.find((l: any) => l.name === listName);
+
+        if (!currentList) {
+          const result = await this.trelloMCP.client.callTool({
+            name: 'add_list_to_board',
+            arguments: { name: listName, boardId } as any,
+          });
+          const content = result.content as any[];
+          const text = content
+            .filter((c: any) => c.type === 'text')
+            .map((c: any) => c.text)
+            .join('\n');
+          currentList = JSON.parse(text);
+          allLists.push(currentList);
+          logger.info(`Created Trello list: ${listName}`, { listId: currentList.id });
+        } else {
+          logger.info(`Using existing Trello list: ${listName}`, { listId: currentList.id });
+        }
+
+        for (const assignment of sprint.assignments) {
+          const task = allTaskByName.get(assignment.taskName);
+          if (!task) {
+            logger.warn(`Task not found in greedy solution payload: ${assignment.taskName}`);
+            continue;
+          }
+
+          const targetMemberId = memberIdByUsername.get(assignment.memberUsername);
+          if (!targetMemberId) {
+            logger.warn(`Member not found in board members: ${assignment.memberUsername}`);
+            continue;
+          }
+
+          for (const currentMemberId of task.currentMemberIds) {
+            if (currentMemberId === targetMemberId) {
+              continue;
+            }
+
+            try {
+              await this.trelloMCP.client.callTool({
+                name: 'remove_member_from_card',
+                arguments: { cardId: task.trelloId, memberId: currentMemberId } as any,
+              });
+              logger.info(`Removed member ${currentMemberId} from task ${task.name}`);
+            } catch (error) {
+              logger.error(`Failed to remove member ${currentMemberId} from task ${task.name}`, {
+                error: error instanceof Error ? error.message : String(error)
+              });
+            }
+          }
+
+          if (!task.currentMemberIds.includes(targetMemberId)) {
+            try {
+              await this.trelloMCP.client.callTool({
+                name: 'assign_member_to_card',
+                arguments: { cardId: task.trelloId, memberId: targetMemberId } as any,
+              });
+              logger.info(`Assigned task ${task.name} to ${assignment.memberUsername}`, {
+                taskId: task.trelloId,
+                memberId: targetMemberId
+              });
+              task.currentMemberIds = [targetMemberId];
+            } catch (error) {
+              logger.error(`Failed to assign task ${task.name} to ${assignment.memberUsername}`, {
+                error: error instanceof Error ? error.message : String(error)
+              });
+            }
+          } else {
+            task.currentMemberIds = [targetMemberId];
+          }
+
+          try {
+            await this.trelloMCP.client.callTool({
+              name: 'move_card',
+              arguments: { cardId: task.trelloId, listId: currentList.id } as any,
+            });
+            logger.info(`Moved task ${task.name} to list ${listName}`);
+          } catch (error) {
+            logger.error(`Failed to move task ${task.name} to list ${listName}`, {
+              error: error instanceof Error ? error.message : String(error)
+            });
+          }
+        }
+      }
+
+      logger.info(`Greedy plan application completed. ${orderedSprints.length} sprints processed.`);
+      return orderedSprints.length;
+    } catch (error) {
+      logger.error('Failed to apply greedy plan to Trello', {
+        error: error instanceof Error ? error.message : String(error)
+      });
+      throw error;
+    }
+  }
+
+  async applyGreeedyPlan(res: ProbleSolution): Promise<number> {
+    return this.applyGreedPlan(res);
+  }
+  
   /**
  * Test method to extract relevant information
  */
@@ -584,9 +721,38 @@ export class TrelloTasks {
       process.exit(0);
     }
   }
+
+  static async testGreedy(): Promise<void> {
+    // Load environment variables when running as standalone script
+    const dotenv = await import('dotenv');
+    dotenv.config();
+
+    const trelloTasks = new TrelloTasks();
+
+    try {
+      console.log('Initializing Trello connection...');
+      await trelloTasks.initialize();
+      console.log("Geting tasks...");
+      const tasks = await trelloTasks.getTasks();
+      tasks.tasks.forEach(task => task.assigned = null); // ignore current assignments for testing
+      tasks.maxPath = 16;
+      console.log("Tasks: ", tasks);
+      const res = ProblemSolver.solveProblem(tasks);
+      console.log("Solution: ", res);
+    } catch (error) {
+      console.error('Error during test:', error instanceof Error ? error.message : String(error));
+      process.exit(1);
+    } finally {
+      await trelloTasks.close();
+      console.log('Trello connection closed.');
+      // Force exit to close MCP subprocess
+      process.exit(0);
+    }
+  }
+
 }
 
 // Run test if this file is executed directly
 if (require.main === module) {
-  TrelloTasks.test();
+  TrelloTasks.testGreedy();
 }

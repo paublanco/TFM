@@ -13,6 +13,7 @@ import { GeneralLanguageAgent } from '../agents/GeneralLanguageAgent';
 import { TrelloTasks } from '../utils/TrelloTasks';
 import { PDDLProblemGenerator } from '../utils/PDDLProblemGenerator';
 import { Message } from '@telegraf/types';
+import { ProblemSolver } from '../utils/ProblemSolver';
 
 export class Project {
   // Global configuration: chatId mapping shared across all bots
@@ -507,6 +508,40 @@ export class Project {
     }
   }
 
+  private async solvePlanGreedy(
+    ctx: Context,
+    chatId: number,
+    messageId: number | undefined,
+    sanitizedText: string
+  ): Promise<void> {
+    if (!this.languageAgent) {
+      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
+      return;
+    }
+
+    const msg = await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
+    const trelloTasks = new TrelloTasks();
+    try {
+      await trelloTasks.initialize();
+      await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
+      const tasks = await trelloTasks.getTasks();
+      tasks.tasks.forEach(task => task.assigned = null); // ignore current assignments for testing
+      const projectMemberTrelloIds = new Set(
+        Array.from(this.activeUsers.values())
+          .map(user => user.trello?.id)
+          .filter((id): id is string => Boolean(id))
+      );
+      tasks.members = tasks.members.filter(member => projectMemberTrelloIds.has(member.trelloUsername));
+      await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, msg!.message_id);
+      const res = ProblemSolver.solveProblem(tasks);
+      await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
+      const sprintsCreated = await trelloTasks.applyGreedyPlan(res);
+      await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg!.message_id);
+    } finally {
+      await trelloTasks.close();
+    }
+  }
+  
   private async sayInChat(message: string, sanitizedText: string, ctx: Context, chatId: number, edit_msgId?: number): Promise<Message.TextMessage | undefined> {
     const response = await this.languageAgent!.askMessage(
       message,
@@ -563,7 +598,8 @@ Available commands:
   }
 
   private async handlePlanning(ctx: Context, chatId: number,): Promise<void> {
-    await this.handlePDDLIntention(ctx, chatId, undefined, "I want to generate a plan for the project, feedback in english");
+    // await this.handlePDDLIntention(ctx, chatId, undefined, "I want to generate a plan for the project, feedback in english");
+    await this.solvePlanGreedy(ctx, chatId, undefined, "I want to generate a plan for the project, feedback in english");
   }
 
 }
