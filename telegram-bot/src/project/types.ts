@@ -28,6 +28,7 @@ export interface ProjectUserData {
   uuid: string;
   registered: string; // ISO date string
   last_seen: string; // ISO date string
+  sprint_availablity?: number;
   telegram: {
     id: number;
     username?: string;
@@ -59,6 +60,7 @@ export interface UserData {
 }
 
 export interface SafeLLMUserData {
+  uuid: string;
   registered: Date;
   last_seen: Date;
   sprint_availablity?: number;
@@ -74,10 +76,14 @@ export interface SafeLLMUserData {
 
 export type AnyUserData = UserData | ProjectUserData;
 
-export const userDataToSafeLLMUserData = (userData: AnyUserData): SafeLLMUserData => ({
+export const userDataToSafeLLMUserData = (userData: AnyUserData): SafeLLMUserData => {
+  const legacySprintAvailability = (userData as AnyUserData & { sprintAvailability?: number }).sprintAvailability;
+
+  return {
+  uuid: userData.uuid,
   registered: userData.registered instanceof Date ? userData.registered : new Date(userData.registered),
   last_seen: userData.last_seen instanceof Date ? userData.last_seen : new Date(userData.last_seen),
-  sprint_availablity: 'sprint_availablity' in userData ? userData.sprint_availablity : undefined,
+  sprint_availablity: userData.sprint_availablity ?? legacySprintAvailability,
   telegram: {
     username: userData.telegram.username,
     first_name: userData.telegram.first_name,
@@ -86,5 +92,6 @@ export const userDataToSafeLLMUserData = (userData: AnyUserData): SafeLLMUserDat
   trello: {
     id: userData.trello.id,
   },
-});
+  };
+};
 

@@ -17,7 +17,7 @@ You will find the user question surrounded in the <user_question> tags and your 
 
 ## MISSION
 Your sole mission is to classify the intention of the user's question. Your response must include one of the following intentions:
-- CONFIGURATION: questions related to members of the groups and their attributes (e.g. Trello ID, name, username, etc.) or requests to update them. The management of the statmement of the project also falls under this category.
+- CONFIGURATION: questions related to members of the groups and their attributes (e.g. Trello ID, name, username, etc.) or requests to update them. The management of the statement of the project also falls under this category. It also includes updates to sprint capacity (daysPerSprint, pointsPerDay) and per-user sprint availability.
 - PLANNING: questions related to task management (creation, modification), deadlines, or similar topics. Include here all the questions related to the orgainization and management of the project, except those related to the generation of a complete planification.
 - PDDL: for questions related to generate a complete planification for the project.
 - OTHER: any other questions that do not fit the above categories.

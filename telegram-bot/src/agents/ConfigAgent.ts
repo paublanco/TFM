@@ -12,6 +12,18 @@ export interface ProjectLLMResponse extends ILLMResponse {
   userMessage: string;
   trelloUpdates: TrelloUpdate[];
   statementUpdate?: string;
+  configurationUpdates?: ProjectConfigurationUpdates;
+}
+
+export interface UserSprintAvailabilityUpdate {
+  uuid: string;
+  availability: number;
+}
+
+export interface ProjectConfigurationUpdates {
+  daysPerSprint?: number;
+  pointsPerDay?: number;
+  userSprintAvailability?: UserSprintAvailabilityUpdate[];
 }
 
 const SYSTEM_PROMPT = `
@@ -26,6 +38,42 @@ Your sole mission is to answer questions based EXCLUSIVELY on the information pr
 You can update the project's statement when requested by users. The current statement is provided inside <project_info>.
 If the user asks to update or refine the statement, return the full updated statement in a <statement_update> section (see RESPONSE FORMAT below).
 The statement must be written in markup and should preserve any existing markup unless explicitly changed by the user.
+
+## PROJECT CONFIGURATION MANAGEMENT
+You can update project configuration when requested by users:
+- Sprint capacity (daysPerSprint, pointsPerDay)
+- Sprint availability of each user (points/day per user)
+When a change is requested, include it in <configuration_updates> (see RESPONSE FORMAT below).
+
+## PROJECT INFO INPUT FORMAT
+You will always receive project data in this exact wrapper/tag structure:
+- <project_info_format>: textual schema description of the JSON payload
+- <project_info>: the actual JSON payload that follows that schema
+
+The <project_info> JSON has this shape:
+{
+  "id": number,
+  "statement": string,
+  "phase": "config" | "planning" | "execution" | null,
+  "daysPerSprint": number | null,
+  "pointsPerDay": number | null,
+  "users": [
+    {
+      "uuid": string,
+      "registered": ISODate,
+      "last_seen": ISODate,
+      "sprint_availablity": number | null,
+      "telegram": {
+        "username": string | null,
+        "first_name": string,
+        "last_name": string | null
+      },
+      "trello": {
+        "id": string | null
+      }
+    }
+  ]
+}
 
 ## TRELLO ID MANAGEMENT
 You can assign or update Trello IDs for project members when requested by users. When a user asks to assign or modify Trello IDs:
@@ -54,8 +102,20 @@ Your response MUST follow this exact structure:
 [Only include this section if the project statement should be updated. Provide the full updated statement in markup.]
 </statement_update>
 
+<configuration_updates>
+[Only include this section if project configuration must change. Return STRICT JSON only (no markdown fences) with this shape:]
+{
+  "daysPerSprint": number,
+  "pointsPerDay": number,
+  "userSprintAvailability": [
+    { "uuid": "<uuid>", "availability": number }
+  ]
+}
+</configuration_updates>
+
 If there are no Trello updates, omit the <trello_updates> section entirely.
 If the statement does not need changes, omit the <statement_update> section entirely.
+If no configuration fields need changes, omit the <configuration_updates> section entirely.
 
 ## USER PERSONALIZATION
 - You will receive the user uuid of the user asking the question in the uuid_asker attribute of the <user_question> tag.
@@ -144,11 +204,58 @@ export class ConfigAgent extends LLM {
     const statementUpdateMatch = content.match(/<statement_update>([\s\S]*?)<\/statement_update>/);
     const statementUpdate = statementUpdateMatch ? statementUpdateMatch[1].trim() : undefined;
 
+    const configurationUpdatesMatch = content.match(/<configuration_updates>([\s\S]*?)<\/configuration_updates>/);
+    let configurationUpdates: ProjectConfigurationUpdates | undefined;
+    if (configurationUpdatesMatch) {
+      const rawConfigurationUpdates = configurationUpdatesMatch[1].trim().replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/, '').trim();
+
+      try {
+        const parsed = JSON.parse(rawConfigurationUpdates) as ProjectConfigurationUpdates;
+
+        const parsedUpdates: ProjectConfigurationUpdates = {};
+
+        if (typeof parsed.daysPerSprint === 'number' && Number.isFinite(parsed.daysPerSprint) && parsed.daysPerSprint > 0) {
+          parsedUpdates.daysPerSprint = parsed.daysPerSprint;
+        }
+
+        if (typeof parsed.pointsPerDay === 'number' && Number.isFinite(parsed.pointsPerDay) && parsed.pointsPerDay > 0) {
+          parsedUpdates.pointsPerDay = parsed.pointsPerDay;
+        }
+
+        if (Array.isArray(parsed.userSprintAvailability)) {
+          const sanitizedUserSprintAvailability = parsed.userSprintAvailability
+            .filter(update => typeof update?.uuid === 'string'
+              && update.uuid.trim().length > 0
+              && typeof update?.availability === 'number'
+              && Number.isFinite(update.availability)
+              && update.availability >= 0)
+            .map(update => ({
+              uuid: update.uuid.trim(),
+              availability: update.availability
+            }));
+
+          if (sanitizedUserSprintAvailability.length > 0) {
+            parsedUpdates.userSprintAvailability = sanitizedUserSprintAvailability;
+          }
+        }
+
+        if (Object.keys(parsedUpdates).length > 0) {
+          configurationUpdates = parsedUpdates;
+        }
+      } catch (error) {
+        logger.warn('Invalid <configuration_updates> JSON in LLM response', {
+          error: error instanceof Error ? error.message : String(error),
+          rawConfigurationUpdates
+        });
+      }
+    }
+
     return {
       content: response.content,
       userMessage,
       trelloUpdates,
       statementUpdate,
+      configurationUpdates,
       inputTokens: response.inputTokens,
       outputTokens: response.outputTokens,
       totalTokens: response.totalTokens,
@@ -163,9 +270,29 @@ export class ConfigAgent extends LLM {
     const projectInfo = {
       ...projectData,
       statement: projectData.statement || '',
+      phase: projectData.phase || null,
+      daysPerSprint: projectData.daysPerSprint ?? null,
+      pointsPerDay: projectData.pointsPerDay ?? null,
       users: projectData.users.map(userDataToSafeLLMUserData)
     };
-    let enhancedPrompt = `<project_info>\n${JSON.stringify(projectInfo, null, 2)}\n</project_info>`;
+    let enhancedPrompt = `<project_info_format>\n${[
+      'The <project_info> block contains a JSON object with this shape:',
+      '{',
+      '  "id": number,',
+      '  "statement": string,',
+      '  "phase": "config" | "planning" | "execution" | null,',
+      '  "daysPerSprint": number | null,',
+      '  "pointsPerDay": number | null,',
+      '  "users": [{',
+      '    "uuid": string,',
+      '    "registered": ISODate,',
+      '    "last_seen": ISODate,',
+      '    "sprint_availablity": number | null,',
+      '    "telegram": { "username": string | null, "first_name": string, "last_name": string | null },',
+      '    "trello": { "id": string | null }',
+      '  }]',
+      '}'
+    ].join('\n')}\n</project_info_format>\n\n<project_info>\n${JSON.stringify(projectInfo, null, 2)}\n</project_info>`;
 
     if (askerUser) {
       enhancedPrompt += `\n\n<user_question uuid_asker="${askerUser.uuid}" bot_name="${botUserName}">\n${prompt}\n</user_question>`;

@@ -1,7 +1,7 @@
 import { Context } from 'telegraf';
 import { logger } from '../config/logger';
 import { env } from '../config/environment';
-import { ConfigAgent } from '../agents/ConfigAgent';
+import { ConfigAgent, UserSprintAvailabilityUpdate } from '../agents/ConfigAgent';
 import { IntentionAgent } from '../agents/IntentionAgent';
 import { PersistenceService } from './PersistenceService';
 import { ProjectData, ProjectUserData } from './types';
@@ -28,7 +28,10 @@ export class Project {
   private languageAgent: GeneralLanguageAgent | null = null;
 
   private constructor(projectData: ProjectData) {
-    this.projectData = projectData;
+    this.projectData = {
+      ...projectData,
+      phase: projectData.phase ?? 'config'
+    };
 
     // Initialize Gemini LLM if API key is provided
     if (env.GEMINI_API_KEY) {
@@ -87,6 +90,7 @@ export class Project {
       } else {
         const newProjectData: ProjectData = {
           id: chatId,
+          phase: 'config',
           users: []
         };
         project = new Project(newProjectData);
@@ -390,13 +394,62 @@ export class Project {
       statementUpdated = true;
     }
 
+    let configurationUpdated = false;
+    if (response.configurationUpdates) {
+      const { daysPerSprint, pointsPerDay, userSprintAvailability } = response.configurationUpdates;
+
+      if (daysPerSprint !== undefined && daysPerSprint !== this.projectData.daysPerSprint) {
+        this.projectData.daysPerSprint = daysPerSprint;
+        configurationUpdated = true;
+      }
+
+      if (pointsPerDay !== undefined && pointsPerDay !== this.projectData.pointsPerDay) {
+        this.projectData.pointsPerDay = pointsPerDay;
+        configurationUpdated = true;
+      }
+
+      if (Array.isArray(userSprintAvailability) && userSprintAvailability.length > 0) {
+        const updatesByUuid = new Map<string, UserSprintAvailabilityUpdate>(
+          userSprintAvailability.map(update => [update.uuid, update])
+        );
+
+        for (let i = 0; i < this.projectData.users.length; i++) {
+          const userData = this.projectData.users[i];
+          const update = updatesByUuid.get(userData.uuid);
+          if (!update) {
+            continue;
+          }
+
+          const currentAvailability = userData.sprint_availablity;
+          if (currentAvailability === update.availability) {
+            continue;
+          }
+
+          this.projectData.users[i] = {
+            ...userData,
+            sprint_availablity: update.availability
+          };
+          configurationUpdated = true;
+          updatesByUuid.delete(userData.uuid);
+        }
+
+        for (const missingUuid of updatesByUuid.keys()) {
+          logger.warn('User not found for sprint availability update', {
+            uuid: missingUuid,
+            chatId: this.projectData.id
+          });
+        }
+      }
+    }
+
     // Save changes if any updates were applied
-    if (updatesApplied || statementUpdated) {
+    if (updatesApplied || statementUpdated || configurationUpdated) {
       await this.save();
       logger.debug('Project saved after updates', {
         chatId: this.projectData.id,
         trelloUpdateCount: response.trelloUpdates.length,
-        statementUpdated
+        statementUpdated,
+        configurationUpdated
       });
     }
 

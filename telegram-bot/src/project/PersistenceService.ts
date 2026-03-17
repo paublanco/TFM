@@ -2,11 +2,29 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { env } from '../config/environment';
 import { logger } from '../config/logger';
-import { ProjectsIndex, ProjectData } from './types';
+import { ProjectsIndex, ProjectData, ProjectUserData } from './types';
 
 export class PersistenceService {
   private static dataDir: string = env.DATA_DIR;
   private static projectsIndexFile = 'projects.json';
+
+  private static normalizeProjectData(projectData: ProjectData): ProjectData {
+    return {
+      ...projectData,
+      users: projectData.users.map(user => {
+        const legacyUser = user as ProjectUserData & { sprintAvailability?: number };
+        const normalizedAvailability = legacyUser.sprint_availablity ?? legacyUser.sprintAvailability;
+        const { sprintAvailability: _legacyField, ...restUser } = legacyUser;
+
+        return normalizedAvailability === undefined
+          ? restUser
+          : {
+            ...restUser,
+            sprint_availablity: normalizedAvailability
+          };
+      })
+    };
+  }
 
   private static async writeFileAtomic(filePath: string, contents: string): Promise<void> {
     const dir = path.dirname(filePath);
@@ -94,7 +112,7 @@ export class PersistenceService {
     // TODO: validate structure of loaded data
     try {
       const data = await fs.readFile(filePath, 'utf-8');
-      const projectData: ProjectData = JSON.parse(data);
+      const projectData = this.normalizeProjectData(JSON.parse(data) as ProjectData);
       logger.debug('Loaded project data', { projectId, userCount: projectData.users.length });
       return projectData;
     } catch (error) {
@@ -117,17 +135,18 @@ export class PersistenceService {
   // TODO: Prevent race conditions when multiple updates happen in quick succession (e.g. by queuing saves or using file locks)
   static async saveProjectData(projectData: ProjectData): Promise<void> {
     const filePath = this.getProjectFilePath(projectData.id);
+    const normalizedProjectData = this.normalizeProjectData(projectData);
     
     try {
-      await this.writeFileAtomic(filePath, JSON.stringify(projectData, null, 2));
+      await this.writeFileAtomic(filePath, JSON.stringify(normalizedProjectData, null, 2));
       logger.debug('Saved project data', { 
-        projectId: projectData.id, 
-        userCount: projectData.users.length 
+        projectId: normalizedProjectData.id, 
+        userCount: normalizedProjectData.users.length 
       });
     } catch (error) {
       logger.error('Failed to save project data', {
         error: error instanceof Error ? error.message : String(error),
-        projectId: projectData.id
+        projectId: normalizedProjectData.id
       });
       throw error;
     }
