@@ -3,7 +3,7 @@ import { Gemini, GeminiConfig } from '../llm/Gemini';
 import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
 import { IMCPProvider } from '../llm/MCPProvider';
 import { TrelloMCPProvider } from '../llm/TrelloMCPProvider';
-import { UserData, userDataToSafeLLMUserData } from '../project/types';
+import { ProjectData, ProjectUserData, userDataToSafeLLMUserData } from '../project/types';
 
 export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' | 'OTHER';
 
@@ -60,8 +60,8 @@ export class PlanningAgent extends LLM {
     }
   }
 
-  async askPlanning(prompt: string, users: UserData[], statement: string, botUserName: string, askerUser?: UserData): Promise<ILLMResponse> {
-    const fullPrompt = this.buildPrompt(prompt, users, statement, botUserName, askerUser);
+  async askPlanning(prompt: string, projectData: ProjectData, botUserName: string, askerUser?: ProjectUserData): Promise<ILLMResponse> {
+    const fullPrompt = this.buildPrompt(prompt, projectData, botUserName, askerUser);
     logger.debug('Asking PlanningAgent with prompt', { fullPrompt });
 
     // Use askWithMCPs if Trello MCP is available, otherwise use regular ask
@@ -82,10 +82,11 @@ export class PlanningAgent extends LLM {
    * Build an enhanced prompt with project info and question with asker identification
    */
   // TODO: unify with ConfigAgent
-  private buildPrompt(prompt: string, users: UserData[], statement: string, botUserName: string, askerUser?: UserData): string {
+  private buildPrompt(prompt: string, projectData: ProjectData, botUserName: string, askerUser?: ProjectUserData): string {
     const projectInfo = {
-      statement: statement || '',
-      users: users.map(userDataToSafeLLMUserData)
+      ...projectData,
+      statement: projectData.statement || '',
+      users: projectData.users.map(userDataToSafeLLMUserData)
     };
     let enhancedPrompt = `<project_info>\n${JSON.stringify(projectInfo, null, 2)}\n</project_info>`;
 

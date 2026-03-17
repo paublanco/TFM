@@ -1,6 +1,6 @@
 import { Gemini, GeminiConfig } from '../llm/Gemini';
 import { logger } from '../config/logger';
-import { UserData, userDataToSafeLLMUserData } from '../project/types';
+import { ProjectData, ProjectUserData, userDataToSafeLLMUserData } from '../project/types';
 import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
 
 export interface TrelloUpdate {
@@ -81,12 +81,12 @@ export class ConfigAgent extends LLM {
   /**
    * Ask a question with project context
    * @param prompt User prompt to ask
-   * @param users Updated project information
+   * @param projectData Updated project information
    * @param askerUser Information about the user asking the question
    * @returns Response with user message, Trello updates, and token usage
    */
-  async askProject(prompt: string, users: UserData[], statement: string, botUserName: string, askerUser?: UserData): Promise<ProjectLLMResponse> {
-    const fullPrompt = this.buildPrompt(prompt, users, statement, botUserName, askerUser);
+  async askProject(prompt: string, projectData: ProjectData, botUserName: string, askerUser?: ProjectUserData): Promise<ProjectLLMResponse> {
+    const fullPrompt = this.buildPrompt(prompt, projectData, botUserName, askerUser);
     logger.debug('Asking ConfigAgent with prompt', { fullPrompt });
 
     // Use base class ask method with the updated context
@@ -159,10 +159,11 @@ export class ConfigAgent extends LLM {
   /**
    * Build an enhanced prompt with project info and question with asker identification
    */
-  private buildPrompt(prompt: string, users: UserData[], statement: string, botUserName: string, askerUser?: UserData): string {
+  private buildPrompt(prompt: string, projectData: ProjectData, botUserName: string, askerUser?: ProjectUserData): string {
     const projectInfo = {
-      statement: statement || '',
-      users: users.map(userDataToSafeLLMUserData)
+      ...projectData,
+      statement: projectData.statement || '',
+      users: projectData.users.map(userDataToSafeLLMUserData)
     };
     let enhancedPrompt = `<project_info>\n${JSON.stringify(projectInfo, null, 2)}\n</project_info>`;
 

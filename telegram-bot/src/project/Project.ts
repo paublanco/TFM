@@ -4,7 +4,7 @@ import { env } from '../config/environment';
 import { ConfigAgent } from '../agents/ConfigAgent';
 import { IntentionAgent } from '../agents/IntentionAgent';
 import { PersistenceService } from './PersistenceService';
-import { UserData, ProjectData } from './types';
+import { ProjectData, ProjectUserData } from './types';
 import { validateUserInput } from '../utils/inputValidation';
 import { randomUUID } from 'crypto';
 import { PlanningAgent } from '../agents/PlanningAgent';
@@ -16,21 +16,19 @@ import { Message } from '@telegraf/types';
 import { ProblemSolver } from '../utils/ProblemSolver';
 
 export class Project {
-  // Global configuration: chatId mapping shared across all bots
-  private static chatIdProjects = new Map<number, Project>();
+  // Global configuration: project instances indexed by project id
+  private static projectsById = new Map<number, Project>();
 
   // Instance properties
-  private chatId: number;
-  private activeUsers = new Map<number, UserData>(); // Map by telegram ID
+  private projectData: ProjectData;
   private configAgent: ConfigAgent | null = null;
   private intentionAgent: IntentionAgent | null = null;
   private planningAgent: PlanningAgent | null = null;
   // private pddlAgent: PDDLExtractorAgent | null = null;
   private languageAgent: GeneralLanguageAgent | null = null;
-  private statement: string = '';
 
-  private constructor(chatId: number) {
-    this.chatId = chatId;
+  private constructor(projectData: ProjectData) {
+    this.projectData = projectData;
 
     // Initialize Gemini LLM if API key is provided
     if (env.GEMINI_API_KEY) {
@@ -46,9 +44,9 @@ export class Project {
     }
 
     // Register this project instance globally
-    Project.chatIdProjects.set(chatId, this);
+    Project.projectsById.set(projectData.id, this);
 
-    logger.info('Project created', { chatId });
+    logger.info('Project created', { projectId: projectData.id });
   }
 
   /**
@@ -64,20 +62,7 @@ export class Project {
     for (const projectRef of index.projects) {
       const projectData = await PersistenceService.loadProjectData(projectRef.id);
       if (projectData) {
-        const project = new Project(projectData.id);
-
-        project.statement = projectData.statement ?? '';
-
-        // Load users
-        for (const user of projectData.users) {
-          project.activeUsers.set(user.telegram.id, {
-            uuid: user.uuid,
-            registered: new Date(user.registered),
-            last_seen: new Date(user.last_seen),
-            telegram: user.telegram,
-            trello: user.trello
-          });
-        }
+        new Project(projectData);
 
         logger.info('Loaded project from disk', {
           projectId: projectData.id,
@@ -86,33 +71,26 @@ export class Project {
       }
     }
 
-    logger.info('Projects initialized', { count: Project.chatIdProjects.size });
+    logger.info('Projects initialized', { count: Project.projectsById.size });
   }
 
   // TODO: Prevent race conditions when multiple instances are created for the same chatId 
   // (e.g. due to multiple messages arriving before initialization completes)
   static async getProject(chatId: number): Promise<Project> {
-    let project = Project.chatIdProjects.get(chatId);
+    let project = Project.projectsById.get(chatId);
     if (!project) {
-      project = new Project(chatId);
-
       // Try to load from disk
       const projectData = await PersistenceService.loadProjectData(chatId);
       if (projectData) {
-        project.statement = projectData.statement ?? '';
-
-        // Load users from disk
-        for (const user of projectData.users) {
-          project.activeUsers.set(user.telegram.id, {
-            uuid: user.uuid,
-            registered: new Date(user.registered),
-            last_seen: new Date(user.last_seen),
-            telegram: user.telegram,
-            trello: user.trello
-          });
-        }
+        project = new Project(projectData);
         logger.info('Loaded existing project', { chatId, userCount: projectData.users.length });
       } else {
+        const newProjectData: ProjectData = {
+          id: chatId,
+          users: []
+        };
+        project = new Project(newProjectData);
+
         // New project - add to index and save
         await PersistenceService.addProjectToIndex(chatId);
         await project.save();
@@ -127,13 +105,13 @@ export class Project {
    * Saves all project data to ensure no data loss
    */
   static async cleanup(): Promise<void> {
-    logger.info('Cleaning up projects...', { count: Project.chatIdProjects.size });
+    logger.info('Cleaning up projects...', { count: Project.projectsById.size });
 
-    const savePromises = Array.from(Project.chatIdProjects.values()).map(project =>
+    const savePromises = Array.from(Project.projectsById.values()).map(project =>
       project.save().catch(error => {
         logger.error('Failed to save project during cleanup', {
           error: error instanceof Error ? error.message : String(error),
-          chatId: project.chatId
+          chatId: project.projectData.id
         });
         throw error; // Re-throw to ensure we know about failures
       })
@@ -154,29 +132,12 @@ export class Project {
    * Save the project data to disk
    */
   private async save(): Promise<void> {
-    if (this.activeUsers.size === 0 && !this.statement) {
-      logger.debug('No users or statement to save, skipping save', { chatId: this.chatId });
-      return;
-    }
-
-    const projectData: ProjectData = {
-      id: this.chatId,
-      statement: this.statement || undefined,
-      users: Array.from(this.activeUsers.values()).map(user => ({
-        uuid: user.uuid,
-        registered: user.registered.toISOString(),
-        last_seen: user.last_seen.toISOString(),
-        telegram: user.telegram,
-        trello: user.trello
-      }))
-    };
-
     logger.debug('Saving project data', {
-      chatId: this.chatId,
-      userCount: projectData.users.length
+      chatId: this.projectData.id,
+      userCount: this.projectData.users.length
     });
 
-    await PersistenceService.saveProjectData(projectData);
+    await PersistenceService.saveProjectData(this.projectData);
   }
 
   /**
@@ -185,14 +146,14 @@ export class Project {
   private async trackUser(ctx: Context): Promise<void> {
     if (ctx.from) {
       const telegramId = ctx.from.id;
-      const existingUser = this.activeUsers.get(telegramId);
+      const existingUserIndex = this.projectData.users.findIndex(user => user.telegram.id === telegramId);
+      const existingUser = existingUserIndex >= 0 ? this.projectData.users[existingUserIndex] : undefined;
 
-      const now = new Date();
-      const userData: UserData = existingUser ? {
+      const nowIso = new Date().toISOString();
+      const userData: ProjectUserData = existingUser ? {
+        ...existingUser,
         // Existing user: keep UUID, registered date, update telegram data and last_seen
-        uuid: existingUser.uuid,
-        registered: existingUser.registered,
-        last_seen: now,
+        last_seen: nowIso,
         telegram: {
           id: ctx.from.id,
           username: ctx.from.username,
@@ -203,8 +164,8 @@ export class Project {
       } : {
         // New user: generate UUID, set registered and last_seen to now
         uuid: randomUUID(),
-        registered: now,
-        last_seen: now,
+        registered: nowIso,
+        last_seen: nowIso,
         telegram: {
           id: ctx.from.id,
           username: ctx.from.username,
@@ -215,14 +176,18 @@ export class Project {
         }
       };
 
-      this.activeUsers.set(telegramId, userData);
+      if (existingUserIndex >= 0) {
+        this.projectData.users[existingUserIndex] = userData;
+      } else {
+        this.projectData.users.push(userData);
+      }
 
       // Save if user is new or telegram data has changed
       if (!existingUser ||
         existingUser.telegram.username !== userData.telegram.username ||
         existingUser.telegram.first_name !== userData.telegram.first_name ||
         existingUser.telegram.last_name !== userData.telegram.last_name) {
-        logger.debug('User added or updated', { telegramId, chatId: this.chatId, isNew: !existingUser });
+        logger.debug('User added or updated', { telegramId, chatId: this.projectData.id, isNew: !existingUser });
         await this.save();
       }
     }
@@ -237,7 +202,7 @@ export class Project {
     // In groups, we don't respond to regular messages to avoid being invasive
     // Only track the user activity
     logger.debug('Message received in group', {
-      chatId: this.chatId,
+      chatId: this.projectData.id,
       userId: ctx.from?.id,
       text
     });
@@ -250,7 +215,7 @@ export class Project {
     await this.trackUser(ctx);
 
     logger.debug('Bot mentioned', {
-      chatId: this.chatId,
+      chatId: this.projectData.id,
       userId: ctx.from?.id,
       text
     });
@@ -274,7 +239,6 @@ export class Project {
         });
       }, 6000);
 
-      const users: UserData[] = Array.from(this.activeUsers.values());
       if (!this.configAgent || !this.intentionAgent) {
         await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
           reply_parameters: { message_id: messageId }
@@ -284,7 +248,7 @@ export class Project {
 
       // Validate and sanitize user input before passing to LLM
       const validationResult = validateUserInput(text, {
-        chatId: this.chatId,
+        chatId: this.projectData.id,
         userId: ctx.from?.id
       });
 
@@ -298,7 +262,9 @@ export class Project {
       }
 
       const sanitizedText = validationResult.sanitizedText || text;
-      const askerUser = ctx.from ? this.activeUsers.get(ctx.from.id) : undefined;
+      const askerUser = ctx.from
+        ? this.projectData.users.find(user => user.telegram.id === ctx.from!.id)
+        : undefined;
       const intentionResponse = await this.intentionAgent.askIntention(sanitizedText, botUserName);
 
       if (!intentionResponse.validIntention || intentionResponse.intention === 'OTHER') {
@@ -316,7 +282,6 @@ export class Project {
             chatId,
             messageId,
             sanitizedText,
-            users,
             botUserName,
             askerUser
           );
@@ -327,7 +292,6 @@ export class Project {
             chatId,
             messageId,
             sanitizedText,
-            users,
             botUserName,
             askerUser
           );
@@ -369,9 +333,8 @@ export class Project {
     chatId: number,
     messageId: number,
     sanitizedText: string,
-    users: UserData[],
     botUserName: string,
-    askerUser?: UserData
+    askerUser?: ProjectUserData
   ): Promise<void> {
     if (!this.configAgent) {
       await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
@@ -382,8 +345,7 @@ export class Project {
 
     const response = await this.configAgent.askProject(
       sanitizedText,
-      users,
-      this.statement,
+      this.projectData,
       botUserName,
       askerUser
     );
@@ -394,18 +356,19 @@ export class Project {
     if (response.trelloUpdates && response.trelloUpdates.length > 0) {
 
       for (const update of response.trelloUpdates) {
-        // Find user by UUID and update immutably in the activeUsers map
+        // Find user by UUID and update immutably in the projectData users array
         let userFound = false;
-        for (const [userId, userData] of this.activeUsers.entries()) {
+        for (let i = 0; i < this.projectData.users.length; i++) {
+          const userData = this.projectData.users[i];
           if (userData.uuid === update.uuid) {
-            const updatedUser: UserData = {
+            const updatedUser: ProjectUserData = {
               ...userData,
               trello: {
                 ...userData.trello,
                 id: update.trelloId
               }
             };
-            this.activeUsers.set(userId, updatedUser);
+            this.projectData.users[i] = updatedUser;
             updatesApplied = true;
             userFound = true;
             break;
@@ -414,7 +377,7 @@ export class Project {
         if (!userFound) {
           logger.warn('User not found for Trello update', {
             uuid: update.uuid,
-            chatId: this.chatId
+            chatId: this.projectData.id
           });
         }
       }
@@ -422,8 +385,8 @@ export class Project {
     }
 
     let statementUpdated = false;
-    if (response.statementUpdate !== undefined && response.statementUpdate !== this.statement) {
-      this.statement = response.statementUpdate;
+    if (response.statementUpdate !== undefined && response.statementUpdate !== this.projectData.statement) {
+      this.projectData.statement = response.statementUpdate;
       statementUpdated = true;
     }
 
@@ -431,7 +394,7 @@ export class Project {
     if (updatesApplied || statementUpdated) {
       await this.save();
       logger.debug('Project saved after updates', {
-        chatId: this.chatId,
+        chatId: this.projectData.id,
         trelloUpdateCount: response.trelloUpdates.length,
         statementUpdated
       });
@@ -449,9 +412,8 @@ export class Project {
     chatId: number,
     messageId: number,
     sanitizedText: string,
-    users: UserData[],
     botUserName: string,
-    askerUser?: UserData
+    askerUser?: ProjectUserData
   ): Promise<void> {
     if (!this.planningAgent) {
       await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
@@ -462,8 +424,7 @@ export class Project {
 
     const response = await this.planningAgent.askPlanning(
       sanitizedText,
-      users,
-      this.statement,
+      this.projectData,
       botUserName,
       askerUser
     );
@@ -492,7 +453,7 @@ export class Project {
       await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
       const tasks = await trelloTasks.getTasks();
       const projectMemberTrelloIds = new Set(
-        Array.from(this.activeUsers.values())
+        this.projectData.users
           .map(user => user.trello?.id)
           .filter((id): id is string => Boolean(id))
       );
@@ -527,7 +488,7 @@ export class Project {
       const tasks = await trelloTasks.getTasks();
       tasks.tasks.forEach(task => task.assigned = null); // ignore current assignments for testing
       const projectMemberTrelloIds = new Set(
-        Array.from(this.activeUsers.values())
+        this.projectData.users
           .map(user => user.trello?.id)
           .filter((id): id is string => Boolean(id))
       );
@@ -563,7 +524,7 @@ export class Project {
     await this.trackUser(ctx);
 
     logger.debug('Command received', {
-      chatId: this.chatId,
+      chatId: this.projectData.id,
       userId: ctx.from?.id,
       command,
       text
@@ -577,10 +538,10 @@ export class Project {
         await this.handleHelp(ctx);
         break;
       case 'plan':
-        await this.handlePlanning(ctx, this.chatId);
+        await this.handlePlanning(ctx, this.projectData.id);
         break;
       default:
-        logger.warn('Unknown command', { command, chatId: this.chatId });
+        logger.warn('Unknown command', { command, chatId: this.projectData.id });
     }
   }
 

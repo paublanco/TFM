@@ -631,7 +631,7 @@ export class TrelloTasks {
   }
 
   async applyGreeedyPlan(res: ProbleSolution): Promise<number> {
-    return this.applyGreedPlan(res);
+    return this.applyGreedyPlan(res);
   }
   
   /**
