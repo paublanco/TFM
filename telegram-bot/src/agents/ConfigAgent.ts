@@ -21,6 +21,7 @@ export interface UserSprintAvailabilityUpdate {
 }
 
 export interface ProjectConfigurationUpdates {
+  trelloBoard?: string;
   daysPerSprint?: number;
   pointsPerDay?: number;
   userSprintAvailability?: UserSprintAvailabilityUpdate[];
@@ -41,6 +42,7 @@ The statement must be written in markup and should preserve any existing markup 
 
 ## PROJECT CONFIGURATION MANAGEMENT
 You can update project configuration when requested by users:
+- Trello board for this project (trelloBoard, string)
 - Sprint capacity (daysPerSprint, pointsPerDay)
 - Sprint availability of each user (points/day per user)
 When a change is requested, include it in <configuration_updates> (see RESPONSE FORMAT below).
@@ -54,6 +56,7 @@ The <project_info> JSON has this shape:
 {
   "id": number,
   "statement": string,
+  "trelloBoard": string | null,
   "phase": "config" | "planning" | "execution" | null,
   "daysPerSprint": number | null,
   "pointsPerDay": number | null,
@@ -105,6 +108,7 @@ Your response MUST follow this exact structure:
 <configuration_updates>
 [Only include this section if project configuration must change. Return STRICT JSON only (no markdown fences) with this shape:]
 {
+  "trelloBoard": string,
   "daysPerSprint": number,
   "pointsPerDay": number,
   "userSprintAvailability": [
@@ -214,6 +218,10 @@ export class ConfigAgent extends LLM {
 
         const parsedUpdates: ProjectConfigurationUpdates = {};
 
+        if (typeof parsed.trelloBoard === 'string' && parsed.trelloBoard.trim().length > 0) {
+          parsedUpdates.trelloBoard = parsed.trelloBoard.trim();
+        }
+
         if (typeof parsed.daysPerSprint === 'number' && Number.isFinite(parsed.daysPerSprint) && parsed.daysPerSprint > 0) {
           parsedUpdates.daysPerSprint = parsed.daysPerSprint;
         }
@@ -270,6 +278,7 @@ export class ConfigAgent extends LLM {
     const projectInfo = {
       ...projectData,
       statement: projectData.statement || '',
+      trelloBoard: projectData.trelloBoard ?? null,
       phase: projectData.phase || null,
       daysPerSprint: projectData.daysPerSprint ?? null,
       pointsPerDay: projectData.pointsPerDay ?? null,
@@ -280,6 +289,7 @@ export class ConfigAgent extends LLM {
       '{',
       '  "id": number,',
       '  "statement": string,',
+      '  "trelloBoard": string | null,',
       '  "phase": "config" | "planning" | "execution" | null,',
       '  "daysPerSprint": number | null,',
       '  "pointsPerDay": number | null,',

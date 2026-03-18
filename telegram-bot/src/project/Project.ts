@@ -11,7 +11,6 @@ import { PlanningAgent } from '../agents/PlanningAgent';
 // import { PDDLExtractorAgent } from '../agents/PDDLExtractorAgent';
 import { GeneralLanguageAgent } from '../agents/GeneralLanguageAgent';
 import { TrelloTasks } from '../utils/TrelloTasks';
-import { PDDLProblemGenerator } from '../utils/PDDLProblemGenerator';
 import { Message } from '@telegraf/types';
 import { ProblemSolver } from '../utils/ProblemSolver';
 
@@ -269,7 +268,7 @@ export class Project {
       const askerUser = ctx.from
         ? this.projectData.users.find(user => user.telegram.id === ctx.from!.id)
         : undefined;
-      const intentionResponse = await this.intentionAgent.askIntention(sanitizedText, botUserName);
+      const intentionResponse = await this.intentionAgent.askIntention(sanitizedText, botUserName, askerUser?.uuid);
 
       if (!intentionResponse.validIntention || intentionResponse.intention === 'OTHER') {
         const fallbackMessage = 'Sorry, I could not process your message.';
@@ -290,7 +289,9 @@ export class Project {
             askerUser
           );
           break;
+        // TODO: temporary: separate agents or remove PDDL intention
         case 'PLANNING':
+        case 'PDDL':
           await this.handlePlanningIntention(
             ctx,
             chatId,
@@ -300,14 +301,14 @@ export class Project {
             askerUser
           );
           break;
-        case 'PDDL':
-          await this.handlePDDLIntention(
-            ctx,
-            chatId,
-            messageId,
-            sanitizedText
-          );
-          break;
+        // case 'PDDL':
+        //   await this.handlePDDLIntention(
+        //     ctx,
+        //     chatId,
+        //     messageId,
+        //     sanitizedText
+        //   );
+        //   break;
         default: {
           const fallbackMessage = 'Sorry, I could not process your message.';
           await ctx.telegram.sendMessage(chatId, fallbackMessage, {
@@ -396,7 +397,12 @@ export class Project {
 
     let configurationUpdated = false;
     if (response.configurationUpdates) {
-      const { daysPerSprint, pointsPerDay, userSprintAvailability } = response.configurationUpdates;
+      const { trelloBoard, daysPerSprint, pointsPerDay, userSprintAvailability } = response.configurationUpdates;
+
+      if (trelloBoard !== undefined && trelloBoard !== this.projectData.trelloBoard) {
+        this.projectData.trelloBoard = trelloBoard;
+        configurationUpdated = true;
+      }
 
       if (daysPerSprint !== undefined && daysPerSprint !== this.projectData.daysPerSprint) {
         this.projectData.daysPerSprint = daysPerSprint;
@@ -488,39 +494,40 @@ export class Project {
     });
   }
 
-  private async handlePDDLIntention(
-    ctx: Context,
-    chatId: number,
-    messageId: number | undefined,
-    sanitizedText: string
-  ): Promise<void> {
-    if (!this.languageAgent) {
-      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
-      return;
-    }
+  // NOTE: This block is intentionally kept commented to reactivate it in the future.
+  // private async handlePDDLIntention(
+  //   ctx: Context,
+  //   chatId: number,
+  //   messageId: number | undefined,
+  //   sanitizedText: string
+  // ): Promise<void> {
+  //   if (!this.languageAgent) {
+  //     await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
+  //     return;
+  //   }
 
-    const msg = await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
-    const trelloTasks = new TrelloTasks();
-    try {
-      await trelloTasks.initialize();
-      await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
-      const tasks = await trelloTasks.getTasks();
-      const projectMemberTrelloIds = new Set(
-        this.projectData.users
-          .map(user => user.trello?.id)
-          .filter((id): id is string => Boolean(id))
-      );
-      tasks.members = tasks.members.filter(member => projectMemberTrelloIds.has(member.trelloUsername));
-      await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, msg!.message_id);
-      const problem = PDDLProblemGenerator.generatePDDLProblem(tasks);
-      const plan = await PDDLProblemGenerator.solvePDDLProblem(problem, '../utils/full-domain.pddl');
-      await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
-      const sprintsCreated = await trelloTasks.applyPlan(tasks, plan);
-      await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg!.message_id);
-    } finally {
-      await trelloTasks.close();
-    }
-  }
+  //   const msg = await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
+  //   const trelloTasks = new TrelloTasks();
+  //   try {
+  //     await trelloTasks.initialize();
+  //     await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
+  //     const tasks = await trelloTasks.getTasks();
+  //     const projectMemberTrelloIds = new Set(
+  //       this.projectData.users
+  //         .map(user => user.trello?.id)
+  //         .filter((id): id is string => Boolean(id))
+  //     );
+  //     tasks.members = tasks.members.filter(member => projectMemberTrelloIds.has(member.trelloUsername));
+  //     await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, msg!.message_id);
+  //     const problem = PDDLProblemGenerator.generatePDDLProblem(tasks);
+  //     const plan = await PDDLProblemGenerator.solvePDDLProblem(problem, '../utils/full-domain.pddl');
+  //     await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
+  //     const sprintsCreated = await trelloTasks.applyPlan(tasks, plan);
+  //     await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg!.message_id);
+  //   } finally {
+  //     await trelloTasks.close();
+  //   }
+  // }
 
   private async solvePlanGreedy(
     ctx: Context,

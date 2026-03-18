@@ -15,6 +15,7 @@ export type ProjectPhase = 'config' | 'planning' | 'execution';
 export interface ProjectData {
   id: number;
   statement?: string;
+  trelloBoard?: string;
   daysPerSprint?: number;
   pointsPerDay?: number;
   phase?: ProjectPhase;

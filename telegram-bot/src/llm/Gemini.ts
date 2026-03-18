@@ -102,6 +102,7 @@ export class Gemini implements LLMProvider {
       let chat = model.startChat();
 
       // Send initial message
+      logger.debug(`Sending initial message to Gemini`);
       let result = await chat.sendMessage(userPrompt);
       let response = result.response;
 
@@ -142,7 +143,7 @@ export class Gemini implements LLMProvider {
             .map((c: any) => (c.type === "text" ? c.text : ""))
             .join("\n");
           
-          logger.debug(`Tool response: ${name}`, toolOutput);
+          // logger.debug(`Tool response: ${name}`, toolOutput);
 
           functionResponses.push({
             functionResponse: {
@@ -153,6 +154,7 @@ export class Gemini implements LLMProvider {
         }
 
         // Send all tool responses back to the chat in a single message
+        logger.debug(`Sending result to Gemini`); 
         result = await chat.sendMessage(functionResponses);
 
         response = result.response;

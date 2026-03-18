@@ -1,6 +1,7 @@
 import { Telegraf, Context } from 'telegraf';
 import { message } from 'telegraf/filters';
 import { logger } from '../config/logger';
+import { env } from '../config/environment';
 import { Project } from '../project/Project';
 
 export class ChatBot {
@@ -8,7 +9,9 @@ export class ChatBot {
   private botUsername: string | undefined;
 
   constructor(token: string) {
-    this.bot = new Telegraf(token);
+    this.bot = new Telegraf(token, {
+      handlerTimeout: env.TELEGRAM_HANDLER_TIMEOUT_SECONDS * 1000
+    });
     this.setupHandlers();
   }
 
@@ -21,6 +24,15 @@ export class ChatBot {
   }
 
   private setupHandlers(): void {
+    this.bot.catch((error, ctx) => {
+      logger.error('Unhandled Telegraf error while processing update', {
+        error: error instanceof Error ? error.message : String(error),
+        updateType: ctx.updateType,
+        chatId: ctx.chat?.id,
+        userId: ctx.from?.id
+      });
+    });
+
     // Log all updates for debugging
     this.bot.use((ctx, next) => {
       logger.debug('Received update', { 
