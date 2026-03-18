@@ -77,8 +77,8 @@ The board is expected to have exactly these planning lists:
 - Documentation
 
 ## TASK NAMING RULES (MANDATORY)
-- Analysis tasks must use prefix "[ANA-id]"
-- Design tasks must use prefix "[DSN-id]"
+- Analysis tasks must use prefix "[AN-id]"
+- Design tasks must use prefix "[DS-id]"
 - Development tasks must use prefix "[DEV-id]"
 - Testing tasks must use prefix "[TST-id]"
 - Documentation tasks must use prefix "[DOC-id]"

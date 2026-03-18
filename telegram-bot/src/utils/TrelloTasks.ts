@@ -299,44 +299,51 @@ export class TrelloTasks {
     console.log(`✓ Retrieved ${trelloMembers.length} members from Trello`);
 
     // TODO: filter tasks with the incorrect name
-    const tasks: Task[] = rawTasks.map((card) => {
-      // Extract XX-N pattern from card name (e.g., "AB-123: Task description")
-      const nameMatch = card.name.match(/^([A-Z]{2}-\d+):/);
-      
-      // Extract metadata from card description between // START-METADATA and // END-METADATA
-      const metaData: { [key: string]: string } = {};
-      if (card.desc) {
-        const metadataMatch = card.desc.match(/\/\/\s*START-METADATA\s*([\s\S]*?)\/\/\s*END-METADATA/);
-        if (metadataMatch) {
-          const metadataContent = metadataMatch[1];
-          const lines = metadataContent.split('\n');
-          lines.forEach(line => {
-            const trimmedLine = line.trim();
-            if (trimmedLine) {
-              const [key, ...valueParts] = trimmedLine.split(':');
-              if (key) {
-                metaData[key.trim()] = valueParts.join(':').trim();
-              }
-            }
-          });
+    const tasks: Task[] = rawTasks
+      .map((card) => {
+        // Extract [X-id] pattern from card name (e.g., "[ANA-1] Task description")
+        const nameMatch = card.name.match(/^\[([A-Za-z]+-\d+)\]/);
+        
+        // Only process cards with valid prefix format
+        if (!nameMatch) {
+          return null;
         }
-      }
+        
+        // Extract metadata from card description between // START-METADATA and // END-METADATA
+        const metaData: { [key: string]: string } = {};
+        if (card.desc) {
+          const metadataMatch = card.desc.match(/\/\/\s*START-METADATA\s*([\s\S]*?)\/\/\s*END-METADATA/);
+          if (metadataMatch) {
+            const metadataContent = metadataMatch[1];
+            const lines = metadataContent.split('\n');
+            lines.forEach(line => {
+              const trimmedLine = line.trim();
+              if (trimmedLine) {
+                const [key, ...valueParts] = trimmedLine.split(':');
+                if (key) {
+                  metaData[key.trim()] = valueParts.join(':').trim();
+                }
+              }
+            });
+          }
+        }
 
-      const t = {
-        trelloId: card.id,
-        name: nameMatch ? nameMatch[1] : card.name,
-        start: card.start ? new Date(card.start) : null,
-        due: card.due ? new Date(card.due) : null,
-        dueComplete: card.dueComplete || false,
-        assigned: trelloMembers.find(m => m.id === card.idMembers?.[0])?.username || null,
-        currentMemberIds: card.idMembers || [],
-        predecessors: metaData['Predecessor'] ? metaData['Predecessor'].split(',').map(p => p.trim()) : [],
-        // TODO: ensure the Estimate is a number and handle parsing errors
-        estimate: metaData['Estimate'] ? parseInt(metaData['Estimate'], 10) : 3
-      };
-      
-      return t;
-    });
+        const t = {
+          trelloId: card.id,
+          name: nameMatch[1],
+          start: card.start ? new Date(card.start) : null,
+          due: card.due ? new Date(card.due) : null,
+          dueComplete: card.dueComplete || false,
+          assigned: trelloMembers.find(m => m.id === card.idMembers?.[0])?.username || null,
+          currentMemberIds: card.idMembers || [],
+          predecessors: metaData['Predecessors'] ? metaData['Predecessors'].split(',').map(p => p.trim()) : [],
+          // TODO: ensure the Estimate is a number and handle parsing errors
+          estimate: metaData['Estimate'] ? parseInt(metaData['Estimate'], 10) : 3
+        };
+        
+        return t;
+      })
+      .filter(task => task !== null);
 
     const members = trelloMembers.map(member => ({
       trelloId: member.id,
