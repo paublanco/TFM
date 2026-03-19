@@ -540,10 +540,16 @@ export class Project {
       return;
     }
 
+    const configuredBoardName = this.projectData.trelloBoard?.trim();
+    if (!configuredBoardName) {
+      await this.sayInChat('I cannot plan tasks because the project has no Trello board configured. Please set it up first.', sanitizedText, ctx, chatId);
+      return;
+    }
+
     const msg = await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
     const trelloTasks = new TrelloTasks();
     try {
-      await trelloTasks.initialize();
+      await trelloTasks.initialize(configuredBoardName);
       await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
       const tasks = await trelloTasks.getTasks();
       tasks.tasks.forEach(task => task.assigned = null); // ignore current assignments for testing
@@ -552,8 +558,22 @@ export class Project {
           .map(user => user.trello?.id)
           .filter((id): id is string => Boolean(id))
       );
-      tasks.members = tasks.members.filter(member => projectMemberTrelloIds.has(member.trelloUsername));
+      const capacityByMemberId = new Map<string, number>();
+      for (const user of this.projectData.users) {
+        if (user.trello?.id && typeof user.sprint_availablity === 'number') {
+          capacityByMemberId.set(user.trello.id, user.sprint_availablity);
+        }
+      }
+      tasks.members = tasks.members
+        .filter(member => projectMemberTrelloIds.has(member.trelloUsername))
+        .map(member => {
+          const configuredCapacity = capacityByMemberId.get(member.trelloUsername);
+          return configuredCapacity !== undefined
+            ? { ...member, capacity: configuredCapacity }
+            : member;
+        });
       await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, msg!.message_id);
+      tasks.maxPath = (this.projectData.daysPerSprint ?? 7) * (this.projectData.pointsPerDay ?? 8);
       const res = ProblemSolver.solveProblem(tasks);
       await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
       const sprintsCreated = await trelloTasks.applyGreedyPlan(res);

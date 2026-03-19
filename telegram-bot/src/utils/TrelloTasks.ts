@@ -2,6 +2,8 @@ import { TrelloMCPProvider } from '../llm/TrelloMCPProvider';
 import { logger } from '../config/logger';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as https from 'https';
+import { URL } from 'url';
 import { PDDLProblemGenerator } from './PDDLProblemGenerator';
 import { ProblemSolver, ProbleSolution } from './ProblemSolver';
 
@@ -61,23 +63,43 @@ export interface TrelloList {
 export class TrelloTasks {
 
   private trelloMCP: TrelloMCPProvider | null = null;
+  private boardId: string | null = null;
+  private boardName: string | null = null;
 
   /**
    * Initialize the Trello MCP connection
    */
-  async initialize(): Promise<void> {
+  async initialize(boardName: string): Promise<void> {
     try {
+      if (!boardName || !boardName.trim()) {
+        throw new Error('Trello board name is required to initialize TrelloTasks');
+      }
+
+      const resolvedBoardId = await this.resolveBoardIdByName(boardName.trim());
+      this.boardId = resolvedBoardId;
+      this.boardName = boardName.trim();
+
       this.trelloMCP = await TrelloMCPProvider.initialize();
       if (!this.trelloMCP) {
         throw new Error('Failed to initialize Trello MCP');
       }
-      logger.info('TrelloTasks initialized with Trello MCP');
+      logger.info('TrelloTasks initialized with Trello MCP', {
+        boardName: this.boardName,
+        boardId: this.boardId
+      });
     } catch (error) {
       logger.error('Failed to initialize TrelloTasks', {
         error: error instanceof Error ? error.message : String(error)
       });
       throw error;
     }
+  }
+
+  private ensureBoardId(): string {
+    if (!this.boardId) {
+      throw new Error('Trello board not initialized. Call initialize(boardName) first.');
+    }
+    return this.boardId;
   }
 
   /**
@@ -100,15 +122,12 @@ export class TrelloTasks {
     }
 
     try {
-      const boardId = process.env.TRELLO_BOARD_ID;
-      if (!boardId) {
-        throw new Error('TRELLO_BOARD_ID not configured');
-      }
+      const boardId = this.ensureBoardId();
 
       // Step 1: Get all lists from the board
       const listsResult = await this.trelloMCP.client.callTool({
         name: 'get_lists',
-        arguments: {} as any,
+        arguments: { boardId } as any,
       });
 
       const listsContent = listsResult.content as any[];
@@ -185,15 +204,12 @@ export class TrelloTasks {
     }
 
     try {
-      const boardId = process.env.TRELLO_BOARD_ID;
-      if (!boardId) {
-        throw new Error('TRELLO_BOARD_ID not configured');
-      }
+      const boardId = this.ensureBoardId();
 
       // Call the Trello MCP to get lists
       const result = await this.trelloMCP.client.callTool({
         name: 'get_lists',
-        arguments: {} as any,
+        arguments: { boardId } as any,
       });
 
       // Extract the text content from the result
@@ -228,10 +244,7 @@ export class TrelloTasks {
     }
 
     try {
-      const boardId = process.env.TRELLO_BOARD_ID;
-      if (!boardId) {
-        throw new Error('TRELLO_BOARD_ID not configured');
-      }
+      const boardId = this.ensureBoardId();
 
       // Call the Trello MCP to get board members
       const result = await this.trelloMCP.client.callTool({
@@ -348,7 +361,7 @@ export class TrelloTasks {
     const members = trelloMembers.map(member => ({
       trelloId: member.id,
       trelloUsername: member.username,
-      capacity: 8 // TODO: replace with actual capacity if available, maybe from member metadata or a config file
+      capacity: 0
     }));
 
     return { tasks, members };
@@ -369,10 +382,7 @@ export class TrelloTasks {
     }
 
     try {
-      const boardId = process.env.TRELLO_BOARD_ID;
-      if (!boardId) {
-        throw new Error('TRELLO_BOARD_ID not configured');
-      }
+      const boardId = this.ensureBoardId();
 
       let sprintCounter = 1;
       let currentListId: string | null = null;
@@ -380,7 +390,7 @@ export class TrelloTasks {
       // Obtenir totes les llistes una sola vegada amb una crida MCP estil callTool
       const listsResult = await this.trelloMCP.client.callTool({
         name: 'get_lists',
-        arguments: {} as any,
+        arguments: { boardId } as any,
       });
       const listsContent = listsResult.content as any[];
       const listsText = listsContent
@@ -513,14 +523,11 @@ export class TrelloTasks {
     }
 
     try {
-      const boardId = process.env.TRELLO_BOARD_ID;
-      if (!boardId) {
-        throw new Error('TRELLO_BOARD_ID not configured');
-      }
+      const boardId = this.ensureBoardId();
 
       const listsResult = await this.trelloMCP.client.callTool({
         name: 'get_lists',
-        arguments: {} as any,
+        arguments: { boardId } as any,
       });
       const listsContent = listsResult.content as any[];
       const listsText = listsContent
@@ -640,6 +647,59 @@ export class TrelloTasks {
   async applyGreeedyPlan(res: ProbleSolution): Promise<number> {
     return this.applyGreedyPlan(res);
   }
+
+  private async resolveBoardIdByName(boardName: string): Promise<string> {
+    const boards = await this.callTrelloRest<Array<{ id: string; name: string }>>('members/me/boards', {
+      fields: 'name'
+    });
+
+    const normalizedName = boardName.toLowerCase();
+    const match = boards.find(board => board.name?.toLowerCase() === normalizedName);
+    if (!match) {
+      throw new Error(`Trello board "${boardName}" not found for the configured credentials.`);
+    }
+    return match.id;
+  }
+
+  private async callTrelloRest<T>(endpoint: string, queryParams: Record<string, string> = {}): Promise<T> {
+    const apiKey = process.env.TRELLO_API_KEY;
+    const token = process.env.TRELLO_TOKEN;
+    if (!apiKey || !token) {
+      throw new Error('Trello credentials are not configured (missing TRELLO_API_KEY or TRELLO_TOKEN)');
+    }
+
+    const url = new URL(`https://api.trello.com/1/${endpoint}`);
+    url.searchParams.set('key', apiKey);
+    url.searchParams.set('token', token);
+    for (const [key, value] of Object.entries(queryParams)) {
+      url.searchParams.set(key, value);
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      https
+        .get(url, res => {
+          const { statusCode } = res;
+          let rawData = '';
+
+          res.on('data', chunk => {
+            rawData += chunk;
+          });
+
+          res.on('end', () => {
+            if (statusCode && statusCode >= 200 && statusCode < 300) {
+              try {
+                resolve(JSON.parse(rawData));
+              } catch (parseError) {
+                reject(new Error(`Failed to parse Trello response for ${endpoint}: ${parseError instanceof Error ? parseError.message : String(parseError)}`));
+              }
+            } else {
+              reject(new Error(`Trello API request failed for ${endpoint} with status ${statusCode}: ${rawData}`));
+            }
+          });
+        })
+        .on('error', reject);
+    });
+  }
   
   /**
  * Test method to extract relevant information
@@ -653,7 +713,11 @@ export class TrelloTasks {
 
     try {
       console.log('Initializing Trello connection...');
-      await trelloTasks.initialize();
+      const boardName = process.env.TRELLO_BOARD_NAME;
+      if (!boardName) {
+        throw new Error('TRELLO_BOARD_NAME env variable is required for TrelloTasks.test');
+      }
+      await trelloTasks.initialize(boardName);
       console.log("Geting tasks...");
       const tasks = await trelloTasks.getTasks();
       console.log("Tasks: ", tasks);
@@ -686,7 +750,11 @@ export class TrelloTasks {
 
     try {
       console.log('Initializing Trello connection...');
-      await trelloTasks.initialize();
+      const boardName = process.env.TRELLO_BOARD_NAME;
+      if (!boardName) {
+        throw new Error('TRELLO_BOARD_NAME env variable is required for TrelloTasks.testFile');
+      }
+      await trelloTasks.initialize(boardName);
 
       console.log('Fetching all tasks from Trello board...');
       const tasks = await trelloTasks.getAllTrelloTasks();
@@ -738,7 +806,11 @@ export class TrelloTasks {
 
     try {
       console.log('Initializing Trello connection...');
-      await trelloTasks.initialize();
+      const boardName = process.env.TRELLO_BOARD_NAME;
+      if (!boardName) {
+        throw new Error('TRELLO_BOARD_NAME env variable is required for TrelloTasks.testGreedy');
+      }
+      await trelloTasks.initialize(boardName);
       console.log("Geting tasks...");
       const tasks = await trelloTasks.getTasks();
       tasks.tasks.forEach(task => task.assigned = null); // ignore current assignments for testing

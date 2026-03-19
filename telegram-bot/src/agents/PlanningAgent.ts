@@ -95,11 +95,11 @@ Each task must include exactly one label that follows both rules:
 - The label color must be the one associated to that list.
 
 Required mapping:
-- Analysis -> label name "Analysis", color White
-- Design -> label name "Design", color Purple
-- Development -> label name "Development", color Yellow
-- Testing -> label name "Testing", color Brown
-- Documentation -> label name "Documentation", color Gray
+- Analysis -> label name "Analysis", color blue
+- Design -> label name "Design", color purple
+- Development -> label name "Development", color lime
+- Testing -> label name "Testing", color sky
+- Documentation -> label name "Documentation", color pink
 
 Do not create labels named by color words. Apply the correct list-name label whenever tasks are created or modified.
 

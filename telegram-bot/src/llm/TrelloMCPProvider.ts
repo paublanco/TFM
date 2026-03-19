@@ -19,7 +19,6 @@ export class TrelloMCPProvider extends BaseMCPProvider {
     try {
       const TRELLO_API_KEY = process.env.TRELLO_API_KEY || "";
       const TRELLO_TOKEN = process.env.TRELLO_TOKEN || "";
-      const TRELLO_BOARD_ID = process.env.TRELLO_BOARD_ID || "";
 
       if (!TRELLO_API_KEY || !TRELLO_TOKEN) {
         logger.debug("Trello MCP not configured (missing credentials)");
@@ -40,7 +39,6 @@ export class TrelloMCPProvider extends BaseMCPProvider {
         env: {
           TRELLO_API_KEY,
           TRELLO_TOKEN,
-          ...(TRELLO_BOARD_ID ? { TRELLO_BOARD_ID } : {}),
         },
       });
 
