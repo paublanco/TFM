@@ -577,6 +577,7 @@ export class Project {
       const res = ProblemSolver.solveProblem(tasks);
       await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
       const sprintsCreated = await trelloTasks.applyGreedyPlan(res);
+      trelloTasks.cleanLists();
       await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg!.message_id);
     } finally {
       await trelloTasks.close();

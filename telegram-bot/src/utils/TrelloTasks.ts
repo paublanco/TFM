@@ -274,6 +274,7 @@ export class TrelloTasks {
     }
   }
 
+  
   /**
    * List all available Trello MCP tools
    */
@@ -701,6 +702,79 @@ export class TrelloTasks {
     });
   }
   
+  /**
+   * Clean up empty lists from the Trello board
+   * Removes all lists that don't contain any tasks
+   */
+  async cleanLists(): Promise<number> {
+    if (!this.trelloMCP) {
+      throw new Error('Trello MCP not initialized. Call initialize() first.');
+    }
+
+    try {
+      const boardId = this.ensureBoardId();
+      let deletedCount = 0;
+
+      // Step 1: Get all lists from the board
+      const allLists = await this.getAllLists();
+      logger.info(`Scanning ${allLists.length} lists for cleanup...`);
+
+      // Step 2: Check each list and delete if empty
+      for (const list of allLists) {
+        try {
+          // Get cards in this list
+          const cardsResult = await this.trelloMCP.client.callTool({
+            name: 'get_cards_by_list_id',
+            arguments: { listId: list.id } as any,
+          });
+
+          const cardsContent = cardsResult.content as any[];
+          const cardsText = cardsContent
+            .filter((c: any) => c.type === 'text')
+            .map((c: any) => c.text)
+            .join('\n');
+
+          let cards: any[] = [];
+          if (cardsText.trim()) {
+            cards = JSON.parse(cardsText);
+          }
+
+          // If list is empty, delete it
+          if (cards.length === 0) {
+            try {
+              await this.trelloMCP.client.callTool({
+                name: 'archive_list',
+                arguments: { listId: list.id } as any,
+              });
+              logger.info(`Deleted empty list: "${list.name}" (ID: ${list.id})`);
+              deletedCount++;
+            } catch (deleteError) {
+              logger.error(`Failed to delete empty list "${list.name}"`, {
+                listId: list.id,
+                error: deleteError instanceof Error ? deleteError.message : String(deleteError)
+              });
+            }
+          } else {
+            logger.debug(`List "${list.name}" has ${cards.length} card(s), keeping it.`);
+          }
+        } catch (error) {
+          logger.warn(`Failed to check cards in list "${list.name}"`, {
+            listId: list.id,
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
+      }
+
+      logger.info(`Clean up completed. Deleted ${deletedCount} empty lists from ${allLists.length} total lists.`);
+      return deletedCount;
+    } catch (error) {
+      logger.error('Failed to clean up lists from Trello', {
+        error: error instanceof Error ? error.message : String(error)
+      });
+      throw error;
+    }
+  }
+
   /**
  * Test method to extract relevant information
  */
