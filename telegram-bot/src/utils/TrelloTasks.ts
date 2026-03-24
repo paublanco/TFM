@@ -32,6 +32,17 @@ export interface ProblemInfo {
   maxPath?: number;
 }
 
+/**
+ * Parses a metadata string value as an integer.
+ * Returns `defaultValue` when the string is absent, empty, or produces a non-finite result
+ * (e.g. "abc", "", or NaN/Infinity) so that downstream capacity/load math is never
+ * corrupted by a bad `parseInt` result.
+ */
+function parseMetaInt(raw: string | undefined, defaultValue: number): number {
+  const parsed = parseInt(raw ?? '', 10);
+  return Number.isFinite(parsed) ? parsed : defaultValue;
+}
+
 export interface RawTrelloCard {
   id: string;
   name: string;
@@ -352,9 +363,8 @@ export class TrelloTasks {
           assigned: trelloMembers.find(m => m.id === card.idMembers?.[0])?.username || null,
           currentMemberIds: card.idMembers || [],
           predecessors: metaData['Predecessors'] ? metaData['Predecessors'].split(',').map(p => p.trim()) : [],
-          // TODO: ensure the Estimate is a number and handle parsing errors
-          estimate: metaData['Estimated points'] ? parseInt(metaData['Estimated points'], 10) : 3,
-          completion: metaData['Completed points'] ? parseInt(metaData['Completed points'], 10) : 0,
+          estimate: parseMetaInt(metaData['Estimated points'], 3),
+          completion: parseMetaInt(metaData['Completed points'], 0),
         };
         
         return t;
