@@ -326,7 +326,7 @@ export class TrelloTasks {
 
     // TODO: filter tasks with the incorrect name
     const tasks: Task[] = rawTasks
-      .map((card) => {
+      .map((card): Task | null => {
         // Extract [X-id] pattern from card name (e.g., "[ANA-1] Task description")
         const nameMatch = card.name.match(/^\[([A-Za-z]+-\d+)\]/);
         
@@ -369,7 +369,7 @@ export class TrelloTasks {
         
         return t;
       })
-      .filter(task => task !== null);
+      .filter((task): task is Task => task !== null);
 
     const members = trelloMembers.map(member => ({
       trelloId: member.id,
