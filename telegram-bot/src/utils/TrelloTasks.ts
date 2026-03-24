@@ -5,7 +5,7 @@ import * as path from 'path';
 import * as https from 'https';
 import { URL } from 'url';
 import { PDDLProblemGenerator } from './PDDLProblemGenerator';
-import { ProblemSolver, ProblemSolution } from './ProblemSolver';
+import { ProblemSolver, SolverSolution } from './ProblemSolver';
 
 export interface Task {
   trelloId: string;
@@ -520,7 +520,7 @@ export class TrelloTasks {
     }
   }
 
-  async applyGreedyPlan(res: ProblemSolution): Promise<number> {
+  async applyGreedyPlan(res: SolverSolution): Promise<number> {
     if (!this.trelloMCP) {
       throw new Error('Trello MCP not initialized. Call initialize() first.');
     }
@@ -647,7 +647,7 @@ export class TrelloTasks {
     }
   }
 
-  async applyGreeedyPlan(res: ProblemSolution): Promise<number> {
+  async applyGreeedyPlan(res: SolverSolution): Promise<number> {
     return this.applyGreedyPlan(res);
   }
 
