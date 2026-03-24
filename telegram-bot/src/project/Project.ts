@@ -13,6 +13,7 @@ import { GeneralLanguageAgent } from '../agents/GeneralLanguageAgent';
 import { TrelloTasks } from '../utils/TrelloTasks';
 import { Message } from '@telegraf/types';
 import { ProblemSolver } from '../utils/ProblemSolver';
+import { SprintsAgent } from '../agents/SprintsAgent';
 
 export class Project {
   // Global configuration: project instances indexed by project id
@@ -23,6 +24,7 @@ export class Project {
   private configAgent: ConfigAgent | null = null;
   private intentionAgent: IntentionAgent | null = null;
   private planningAgent: PlanningAgent | null = null;
+  private sprintsAgent: SprintsAgent | null = null;
   // private pddlAgent: PDDLExtractorAgent | null = null;
   private languageAgent: GeneralLanguageAgent | null = null;
 
@@ -41,6 +43,7 @@ export class Project {
       this.configAgent = new ConfigAgent(config);
       this.intentionAgent = new IntentionAgent(config);
       this.planningAgent = new PlanningAgent(config);
+      this.sprintsAgent = new SprintsAgent(config);
       // this.pddlAgent = new PDDLExtractorAgent(config);
       this.languageAgent = new GeneralLanguageAgent(config);
     }
@@ -291,15 +294,25 @@ export class Project {
           break;
         // TODO: temporary: separate agents or remove PDDL intention
         case 'PLANNING':
-        case 'PDDL':
-          await this.handlePlanningIntention(
-            ctx,
-            chatId,
-            messageId,
-            sanitizedText,
-            botUserName,
-            askerUser
-          );
+          if (this.projectData.phase === 'config' || this.projectData.phase === 'planning') {
+            await this.handlePlanningIntention(
+              ctx,
+              chatId,
+              messageId,
+              sanitizedText,
+              botUserName,
+              askerUser
+            );
+          } else {
+            await this.handleSprintsIntention(
+              ctx,
+              chatId,
+              messageId,
+              sanitizedText,
+              botUserName,
+              askerUser
+            );
+          }
           break;
         // case 'PDDL':
         //   await this.handlePDDLIntention(
@@ -494,6 +507,34 @@ export class Project {
     });
   }
 
+  private async handleSprintsIntention(
+    ctx: Context,
+    chatId: number,
+    messageId: number,
+    sanitizedText: string,
+    botUserName: string,
+    askerUser?: ProjectUserData
+  ): Promise<void> {
+    if (!this.sprintsAgent) {
+      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+        reply_parameters: { message_id: messageId }
+      });
+      return;
+    }
+
+    const response = await this.sprintsAgent.askPlanning(
+      sanitizedText,
+      this.projectData,
+      botUserName,
+      askerUser
+    );
+
+    // Send the user message to Telegram
+    await ctx.telegram.sendMessage(chatId, response.content, {
+      reply_parameters: { message_id: messageId }
+    });
+  }
+
   // NOTE: This block is intentionally kept commented to reactivate it in the future.
   // private async handlePDDLIntention(
   //   ctx: Context,
@@ -642,6 +683,8 @@ Available commands:
   private async handlePlanning(ctx: Context, chatId: number,): Promise<void> {
     // await this.handlePDDLIntention(ctx, chatId, undefined, "I want to generate a plan for the project, feedback in english");
     await this.solvePlanGreedy(ctx, chatId, undefined, "I want to generate a plan for the project, feedback in english");
+    this.projectData.phase = 'execution';
+    await this.save();
   }
 
 }

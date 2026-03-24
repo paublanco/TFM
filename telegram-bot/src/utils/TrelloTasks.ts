@@ -17,6 +17,7 @@ export interface Task {
   currentMemberIds: string[];
   predecessors: string[];
   estimate: number;
+  completion: number;
 }
 
 export interface Member {
@@ -352,7 +353,8 @@ export class TrelloTasks {
           currentMemberIds: card.idMembers || [],
           predecessors: metaData['Predecessors'] ? metaData['Predecessors'].split(',').map(p => p.trim()) : [],
           // TODO: ensure the Estimate is a number and handle parsing errors
-          estimate: metaData['Estimate'] ? parseInt(metaData['Estimate'], 10) : 3
+          estimate: metaData['Estimated points'] ? parseInt(metaData['Estimated points'], 10) : 3,
+          completion: metaData['Completed points'] ? parseInt(metaData['Completed points'], 10) : 0,
         };
         
         return t;

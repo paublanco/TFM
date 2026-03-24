@@ -1,15 +1,6 @@
-import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
-import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
-import { IMCPProvider } from '../llm/MCPProvider';
-import { TrelloMCPProvider } from '../llm/TrelloMCPProvider';
-import { ProjectData, ProjectUserData, userDataToSafeLLMUserData } from '../project/types';
-
-export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' | 'OTHER';
-
-export interface IntentionLLMResponse extends ILLMResponse {
-  userMessage: string;
-}
+import { LLMProvider } from '../llm/LLM';
+import { TasksAgent } from './TasksAgent';
 
 const SYSTEM_PROMPT = `
 ## ROLE & IDENTITY
@@ -110,13 +101,15 @@ Every task description must end with a metadata block enclosed exactly like this
 // END-METADATA
 
 The block must contain one entry per line with the following keys and rules:
-- Estimate: numeric value only (e.g., 3). When creating tasks set it to -1.
+- Estimated points: numeric value only (e.g., 3). When creating tasks set it to -1.
 - Predecessors: comma-separated list of task IDs (e.g., ANA-1, DSN-2). When creating tasks leave it empty (just the key followed by a colon and a space).
+- Completed points: numeric value only (e.g., 5). When creating tasks set it to 0.
 
 Example:
 // START-METADATA
-Estimate: 4
-Predecessorss: ANA-1, DSN-2
+Estimated points: 4
+Predecessors: ANA-1, DSN-2
+Completed points: 0
 // END-METADATA
 
 When modifying existing descriptions, always preserve the metadata block exactly as it appears at the end of the description, without altering key order or values unless the user explicitly requests metadata updates. If the description lacks this block, append it using the default values above.
@@ -134,91 +127,10 @@ When modifying existing descriptions, always preserve the metadata block exactly
 `;
 
 
-export class PlanningAgent extends LLM {
-  private trelloMCP: IMCPProvider | null = null;
-
+export class PlanningAgent extends TasksAgent {
   constructor(config: GeminiConfig, provider?: LLMProvider, systemPrompt: string = SYSTEM_PROMPT) {
     const resolvedProvider = provider ?? new Gemini(config);
-    super({ systemPrompt }, resolvedProvider);
-    this.initializeTrello();
-  }
-
-  /**
-   * Initialize Trello MCP for this agent
-   */
-  private async initializeTrello(): Promise<void> {
-    try {
-      this.trelloMCP = await TrelloMCPProvider.initialize();
-      if (this.trelloMCP) {
-        logger.info('PlanningAgent initialized with Trello MCP');
-      }
-    } catch (error) {
-      logger.warn('Failed to initialize Trello MCP in PlanningAgent', {
-        error: error instanceof Error ? error.message : String(error)
-      });
-    }
-  }
-
-  async askPlanning(prompt: string, projectData: ProjectData, botUserName: string, askerUser?: ProjectUserData): Promise<ILLMResponse> {
-    const fullPrompt = this.buildPrompt(prompt, projectData, botUserName, askerUser);
-    logger.debug('Asking PlanningAgent with prompt', { fullPrompt });
-
-    // Use askWithMCPs if Trello MCP is available, otherwise use regular ask
-    const mcps = this.trelloMCP ? [this.trelloMCP] : undefined;
-    const response = await this.askWithMCPs(fullPrompt, mcps);
-    logger.debug('PlanningAgent token usage', {
-      inputTokens: response.inputTokens,
-      outputTokens: response.outputTokens,
-      totalTokens: response.totalTokens,
-      totalTokensAccumulated: response.totalTokensAccumulated
-    });
-
-    // Parse the response to extract user message and Trello updates
-    return this.parseResponse(response);
-  }
-
-  /**
-   * Build an enhanced prompt with project info and question with asker identification
-   */
-  // TODO: unify with ConfigAgent
-  private buildPrompt(prompt: string, projectData: ProjectData, botUserName: string, askerUser?: ProjectUserData): string {
-    const projectInfo = {
-      ...projectData,
-      statement: projectData.statement || '',
-      users: projectData.users.map(userDataToSafeLLMUserData)
-    };
-    let enhancedPrompt = `<project_info>\n${JSON.stringify(projectInfo, null, 2)}\n</project_info>`;
-
-    if (askerUser) {
-      enhancedPrompt += `\n\n<user_question uuid_asker="${askerUser.uuid}" bot_name="${botUserName}">\n${prompt}\n</user_question>`;
-    } else {
-      enhancedPrompt += `\n\n<user_question uuid_asker="unknown" bot_name="${botUserName}">\n${prompt}\n</user_question>`;
-    }
-
-    return enhancedPrompt;
-  }
-
-  /**
-   * Parse LLM response to extract intention and user message
-   */
-  private parseResponse(response: ILLMResponse): ILLMResponse {
-    return {
-      content: response.content,
-      inputTokens: response.inputTokens,
-      outputTokens: response.outputTokens,
-      totalTokens: response.totalTokens,
-      totalTokensAccumulated: response.totalTokensAccumulated
-    };
-  }
-
-  /**
-   * Close Trello MCP connection (call before shutting down the application)
-   */
-  async closeTrello(): Promise<void> {
-    if (this.trelloMCP) {
-      await this.trelloMCP.close();
-      logger.info('Trello MCP connection closed');
-    }
+    super(config, resolvedProvider, systemPrompt);
   }
 }
 

@@ -2,7 +2,7 @@ import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
 import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
 
-export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' | 'PDDL' |'OTHER';
+export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' |'OTHER';
 
 export interface IntentionLLMResponse extends ILLMResponse {
   userMessage?: string;
@@ -18,8 +18,7 @@ You will find the user question surrounded in the <user_question> tags and your 
 ## MISSION
 Your sole mission is to classify the intention of the user's question. Your response must include one of the following intentions:
 - CONFIGURATION: questions related to members of the groups and their attributes (e.g. Trello ID, name, username, etc.) or requests to update them. The management of the statement of the project also falls under this category. It also includes updates to Trello board (trelloBoard), sprint capacity (daysPerSprint, pointsPerDay) and per-user sprint availability.
-- PLANNING: questions related to task planing and management (creation, modification), deadlines, structure of the project or similar topics. Include here all the questions related to the orgainization and management of the project, except those related to the generation of a complete planification. Keep in mind that the project is managed in a Trello board
-- PDDL: for questions related to generate a complete planification for the project.
+- PLANNING: questions related to task planing, monitoring and management (creation, modification), deadlines, track of the plan, structure of the project or similar topics. Include here all the questions related to the orgainization and management of the project, except those related to the generation of a complete planification. Keep in mind that the project is managed in a Trello board
 - OTHER: any other questions that do not fit the above categories.
 In case of OTHER intention, you have to politely inform the user that you can only assist with questions related to CONFIGURATION and PLANNING, and that for other topics they should  use other resources.
 
@@ -83,7 +82,7 @@ export class IntentionAgent extends LLM {
 
     if (intentionMatch) {
       const intentionText = intentionMatch[1].trim().toUpperCase();
-      const validIntentions: INTENTIONS[] = ['CONFIGURATION', 'PLANNING', 'PDDL', 'OTHER'];
+      const validIntentions: INTENTIONS[] = ['CONFIGURATION', 'PLANNING', 'OTHER'];
       const isValidIntention = validIntentions.includes(intentionText as INTENTIONS);
 
       if (isValidIntention) {
