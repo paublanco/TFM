@@ -1,0 +1,310 @@
+import { Member, ProblemInfo, Task } from './TrelloTasks';
+import {
+  DEFAULT_SCHEDULER_OPTIONS,
+  ProblemSolution,
+  SchedulerOptions,
+  SprintPlan,
+  TaskAssignment,
+  TaskPriorityInfo,
+} from './ProblemSolverTypes';
+import { TaskDependencyAnalyzer } from './TaskDependencyAnalyzer';
+
+interface Candidate {
+  task: Task;
+  member: Member;
+  score: number;
+  sprintPathCost: number;
+}
+
+export class GreedyProblemScheduler {
+  private readonly tasks: Task[];
+  private readonly members: Member[];
+  private readonly options: SchedulerOptions;
+  private readonly analyzer: TaskDependencyAnalyzer;
+  private readonly priorityCache: Map<string, TaskPriorityInfo>;
+
+  constructor(problem: ProblemInfo, options?: Partial<SchedulerOptions>) {
+    this.tasks = [...problem.tasks];
+    this.members = [...problem.members];
+    this.options = {
+      ...DEFAULT_SCHEDULER_OPTIONS,
+      ...options,
+      maxPath: options?.maxPath ?? problem.maxPath,
+    };
+    this.analyzer = new TaskDependencyAnalyzer(this.tasks);
+    this.priorityCache = new Map();
+
+    this.validateInput();
+  }
+
+  public solve(): ProblemSolution {
+    const completed = new Set<string>();
+    const remaining = new Set<string>();
+
+    for (const task of this.tasks) {
+      if (task.dueComplete) {
+        completed.add(task.name);
+      } else {
+        remaining.add(task.name);
+      }
+    }
+
+    const sprints: SprintPlan[] = [];
+
+    while (remaining.size > 0) {
+      const sprint = this.scheduleSprint(sprints.length + 1, completed, remaining);
+      if (sprint.assignments.length === 0) {
+        const blockedTasks = this.analyzer
+          .getReadyTasks(completed, remaining)
+          .map((task) => task.name)
+          .join(', ');
+        throw new Error(
+          `No assignable tasks found for sprint ${sprint.sprintNumber}. Ready tasks: ${blockedTasks || 'none'}`
+        );
+      }
+
+      for (const assignment of sprint.assignments) {
+        completed.add(assignment.taskName);
+        remaining.delete(assignment.taskName);
+      }
+
+      sprints.push(sprint);
+    }
+
+    return {
+      sprints,
+      totalSprints: sprints.length,
+      completedTaskNames: Array.from(completed),
+    };
+  }
+
+  private scheduleSprint(
+    sprintNumber: number,
+    alreadyCompleted: Set<string>,
+    remaining: Set<string>
+  ): SprintPlan {
+    const sprintCompleted = new Set<string>();
+    const memberLoad: Record<string, number> = {};
+
+    for (const member of this.members) {
+      memberLoad[member.trelloUsername] = 0;
+    }
+
+    const assignments: TaskAssignment[] = [];
+    const sprintPathCostByTask = new Map<string, number>();
+
+    while (true) {
+      const completedForReadiness = new Set<string>([...alreadyCompleted, ...sprintCompleted]);
+      const readyTasks = this.analyzer
+        .getReadyTasks(completedForReadiness, remaining)
+        .filter((task) => !sprintCompleted.has(task.name));
+
+      const candidate = this.chooseBestCandidate(
+        readyTasks,
+        memberLoad,
+        alreadyCompleted,
+        sprintPathCostByTask
+      );
+      if (!candidate) {
+        break;
+      }
+
+      assignments.push({
+        taskName: candidate.task.name,
+        memberUsername: candidate.member.trelloUsername,
+        cost: candidate.task.estimate,
+        lockedToMember: this.getLockedMemberUsername(candidate.task) !== null,
+      });
+
+      memberLoad[candidate.member.trelloUsername] += candidate.task.estimate;
+      sprintCompleted.add(candidate.task.name);
+      sprintPathCostByTask.set(candidate.task.name, candidate.sprintPathCost);
+    }
+
+    const totalCost = assignments.reduce((sum, assignment) => sum + assignment.cost, 0);
+
+    return {
+      sprintNumber,
+      assignments,
+      memberLoad,
+      totalCost,
+    };
+  }
+
+  private chooseBestCandidate(
+    readyTasks: Task[],
+    memberLoad: Record<string, number>,
+    alreadyCompleted: Set<string>,
+    sprintPathCostByTask: Map<string, number>
+  ): Candidate | null {
+    let best: Candidate | null = null;
+
+    for (const task of readyTasks) {
+      const lockedMemberUsername = this.getLockedMemberUsername(task);
+
+      const candidateMembers = lockedMemberUsername
+        ? this.members.filter((member) => member.trelloUsername === lockedMemberUsername)
+        : this.members;
+
+      for (const member of candidateMembers) {
+        const capacityLimit = this.getMemberEffectiveSprintLimit(member);
+        const used = memberLoad[member.trelloUsername] ?? 0;
+        if (used + task.estimate > capacityLimit) {
+          continue;
+        }
+
+        const sprintPathCost = this.computeSprintPathCost(task, alreadyCompleted, sprintPathCostByTask);
+        if (this.options.maxPath !== undefined && sprintPathCost > this.options.maxPath) {
+          continue;
+        }
+
+        const score = this.computeTaskMemberScore(task, member, used, capacityLimit, lockedMemberUsername !== null);
+        const current: Candidate = { task, member, score, sprintPathCost };
+
+        if (!best || this.compareCandidates(current, best) > 0) {
+          best = current;
+        }
+      }
+    }
+
+    return best;
+  }
+
+  private computeTaskMemberScore(
+    task: Task,
+    member: Member,
+    usedCapacity: number,
+    capacityLimit: number,
+    isLockedTask: boolean
+  ): number {
+    const priority = this.getTaskPriority(task.name);
+    const remainingAfter = capacityLimit - (usedCapacity + task.estimate);
+    const fitScore = capacityLimit === 0 ? 0 : 1 - remainingAfter / capacityLimit;
+
+    let score = 0;
+    score += priority.successorCount * this.options.successorWeight;
+    score += priority.longestDepthToLeaf * this.options.depthWeight;
+    score += fitScore * this.options.fitWeight;
+
+    if (isLockedTask) {
+      score += this.options.lockedTaskBonus;
+    }
+
+    score += task.estimate / 1000;
+    score += member.trelloUsername.length / 100000;
+
+    return score;
+  }
+
+  private compareCandidates(a: Candidate, b: Candidate): number {
+    if (a.score !== b.score) {
+      return a.score - b.score;
+    }
+
+    if (a.task.estimate !== b.task.estimate) {
+      return a.task.estimate - b.task.estimate;
+    }
+
+    return b.task.name.localeCompare(a.task.name);
+  }
+
+  private getTaskPriority(taskName: string): TaskPriorityInfo {
+    const cached = this.priorityCache.get(taskName);
+    if (cached) {
+      return cached;
+    }
+
+    const computed = this.analyzer.computePriorityInfo(taskName);
+    this.priorityCache.set(taskName, computed);
+    return computed;
+  }
+
+  private getLockedMemberUsername(task: Task): string | null {
+    if (!task.assigned) {
+      return null;
+    }
+
+    const username = task.assigned.trim();
+    return username.length === 0 ? null : username;
+  }
+
+  private getMemberEffectiveSprintLimit(member: Member): number {
+    const maxPath = this.options.maxPath;
+    if (maxPath === undefined) {
+      return member.capacity;
+    }
+    return Math.min(member.capacity, maxPath);
+  }
+
+  private computeSprintPathCost(
+    task: Task,
+    alreadyCompleted: Set<string>,
+    sprintPathCostByTask: Map<string, number>
+  ): number {
+    let bestPredecessorCostInSprint = 0;
+
+    for (const predecessorName of task.predecessors) {
+      if (alreadyCompleted.has(predecessorName)) {
+        continue;
+      }
+
+      const predecessorCostInSprint = sprintPathCostByTask.get(predecessorName) ?? 0;
+      if (predecessorCostInSprint > bestPredecessorCostInSprint) {
+        bestPredecessorCostInSprint = predecessorCostInSprint;
+      }
+    }
+
+    return task.estimate + bestPredecessorCostInSprint;
+  }
+
+  private validateInput(): void {
+    if (this.members.length === 0) {
+      throw new Error('At least one member is required to build a schedule');
+    }
+
+    const memberByUsername = new Map<string, Member>();
+    for (const member of this.members) {
+      if (memberByUsername.has(member.trelloUsername)) {
+        throw new Error(`Duplicate member username: ${member.trelloUsername}`);
+      }
+      memberByUsername.set(member.trelloUsername, member);
+    }
+
+    const maxPath = this.options.maxPath;
+    if (maxPath !== undefined && maxPath <= 0) {
+      throw new Error(`Invalid maxPath value: ${maxPath}`);
+    }
+
+    for (const task of this.tasks) {
+      if (task.estimate <= 0) {
+        throw new Error(`Task ${task.name} has non-positive estimate (${task.estimate})`);
+      }
+
+      const lockedMemberUsername = this.getLockedMemberUsername(task);
+      if (lockedMemberUsername) {
+        const member = memberByUsername.get(lockedMemberUsername);
+        if (!member) {
+          throw new Error(
+            `Task ${task.name} is locked to unknown member ${lockedMemberUsername}. Check task.assigned values.`
+          );
+        }
+
+        const limit = this.getMemberEffectiveSprintLimit(member);
+        if (task.estimate > limit) {
+          throw new Error(
+            `Task ${task.name} (estimate=${task.estimate}) cannot be assigned to locked member ${lockedMemberUsername} (limit=${limit})`
+          );
+        }
+        continue;
+      }
+
+      const anyMemberCanHandleTask = this.members.some(
+        (member) => task.estimate <= this.getMemberEffectiveSprintLimit(member)
+      );
+
+      if (!anyMemberCanHandleTask) {
+        throw new Error(`Task ${task.name} (estimate=${task.estimate}) does not fit any member capacity/maxPath limit`);
+      }
+    }
+  }
+}

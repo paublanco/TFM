@@ -1,8 +1,8 @@
 import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
-import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
+import { ILLMResponse, LLM, LLMProvider, LLMThreadHistoryMessage } from '../llm/LLM';
 
-export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' | 'PDDL' |'OTHER';
+export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' |'OTHER';
 
 export interface IntentionLLMResponse extends ILLMResponse {
   userMessage?: string;
@@ -15,11 +15,29 @@ const SYSTEM_PROMPT = `
 You are a specialized academic assistant for Telegram project groups. Your persona is that of a university tutor: professional, polite, precise, and helpful.
 You will find the user question surrounded in the <user_question> tags and your name (used in mentions) in the bot_name attribute of the <user_question> tag.
 
+## USER QUESTION INPUT FORMAT
+The content inside <user_question> is provided in one of these formats:
+1) Plain question text.
+2) Structured format with thread context:
+<thread_history>
+[msg_id=<number> from_uuid=<internal_uuid> ts=<unix_seconds>] <message_text>
+...
+</thread_history>
+
+<current_message>
+[current user message]
+</current_message>
+
+Rules:
+- from_uuid is an internal project UUID (not Telegram id, not username).
+- Use <current_message> as the direct user request.
+- Use <thread_history> only as context.
+- Never request or infer Telegram ids.
+
 ## MISSION
 Your sole mission is to classify the intention of the user's question. Your response must include one of the following intentions:
-- CONFIGURATION: questions related to members of the groups and their attributes (e.g. Trello ID, name, username, etc.) or requests to update them. The management of the statmement of the project also falls under this category.
-- PLANNING: questions related to task management (creation, modification), deadlines, or similar topics. Include here all the questions related to the orgainization and management of the project, except those related to the generation of a complete planification.
-- PDDL: for questions related to generate a complete planification for the project.
+- CONFIGURATION: questions related to members of the groups and their attributes (e.g. Trello ID, name, username, etc.) or requests to update them. The management of the statement of the project also falls under this category. It also includes updates to Trello board (trelloBoard), sprint capacity (daysPerSprint, pointsPerDay) and per-user sprint availability.
+- PLANNING: questions related to task planing, monitoring and management (creation, modification), deadlines, track of the plan, structure of the project or similar topics. Include here all the questions related to the orgainization and management of the project, except those related to the generation of a complete planification. Keep in mind that the project is managed in a Trello board
 - OTHER: any other questions that do not fit the above categories.
 In case of OTHER intention, you have to politely inform the user that you can only assist with questions related to CONFIGURATION and PLANNING, and that for other topics they should  use other resources.
 
@@ -49,8 +67,13 @@ export class IntentionAgent extends LLM {
     super({ systemPrompt }, resolvedProvider);
   }
 
-  async askIntention(prompt: string, botUserName: string): Promise<IntentionLLMResponse> {
-    const fullPrompt = this.buildPrompt(prompt, botUserName);
+  async askIntention(
+    prompt: string,
+    botUserName: string,
+    askerUuid?: string,
+    threadHistory?: LLMThreadHistoryMessage[]
+  ): Promise<IntentionLLMResponse> {
+    const fullPrompt = this.buildPrompt(prompt, botUserName, askerUuid, threadHistory);
     logger.debug('Asking IntentionAgent with prompt', { fullPrompt });
 
     // Use base class ask method with the updated context
@@ -66,8 +89,15 @@ export class IntentionAgent extends LLM {
     return this.parseResponse(response);
   }
 
-  private buildPrompt(prompt: string, botUserName: string): string {
-    return `\n\n<user_question uuid_asker="unknown" bot_name="${botUserName}">\n${prompt}\n</user_question>`;
+  private buildPrompt(
+    prompt: string,
+    botUserName: string,
+    askerUuid?: string,
+    threadHistory?: LLMThreadHistoryMessage[]
+  ): string {
+    const resolvedAskerUuid = askerUuid || 'unknown';
+    const promptWithContext = this.buildThreadContextText(prompt, threadHistory);
+    return `\n\n<user_question uuid_asker="${resolvedAskerUuid}" bot_name="${botUserName}">\n${promptWithContext}\n</user_question>`;
   }
 
   /**
@@ -82,7 +112,7 @@ export class IntentionAgent extends LLM {
 
     if (intentionMatch) {
       const intentionText = intentionMatch[1].trim().toUpperCase();
-      const validIntentions: INTENTIONS[] = ['CONFIGURATION', 'PLANNING', 'PDDL', 'OTHER'];
+      const validIntentions: INTENTIONS[] = ['CONFIGURATION', 'PLANNING', 'OTHER'];
       const isValidIntention = validIntentions.includes(intentionText as INTENTIONS);
 
       if (isValidIntention) {

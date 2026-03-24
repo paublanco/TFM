@@ -6,6 +6,8 @@ export interface ProjectsIndex {
   projects: Array<{ id: number }>;
 }
 
+export type ProjectPhase = 'config' | 'planning' | 'execution';
+
 /**
  * Interface for individual project data file (project-<id>.json)
  * Contains the project configuration and tracked users
@@ -13,6 +15,10 @@ export interface ProjectsIndex {
 export interface ProjectData {
   id: number;
   statement?: string;
+  trelloBoard?: string;
+  daysPerSprint?: number;
+  pointsPerDay?: number;
+  phase?: ProjectPhase;
   users: Array<ProjectUserData>;
 }
 
@@ -23,6 +29,7 @@ export interface ProjectUserData {
   uuid: string;
   registered: string; // ISO date string
   last_seen: string; // ISO date string
+  sprint_availability?: number;
   telegram: {
     id: number;
     username?: string;
@@ -41,6 +48,7 @@ export interface UserData {
   uuid: string;
   registered: Date;
   last_seen: Date;
+  sprint_availability?: number;
   telegram: {
     id: number;
     username?: string;
@@ -56,6 +64,7 @@ export interface SafeLLMUserData {
   uuid: string;
   registered: Date;
   last_seen: Date;
+  sprint_availability?: number;
   telegram: {
     username?: string;
     first_name: string;
@@ -66,10 +75,16 @@ export interface SafeLLMUserData {
   };  
 }
 
-export const userDataToSafeLLMUserData = (userData: UserData): SafeLLMUserData => ({
+export type AnyUserData = UserData | ProjectUserData;
+
+export const userDataToSafeLLMUserData = (userData: AnyUserData): SafeLLMUserData => {
+  const legacySprintAvailability = (userData as AnyUserData & { sprintAvailability?: number }).sprintAvailability;
+
+  return {
   uuid: userData.uuid,
-  registered: userData.registered,
-  last_seen: userData.last_seen,
+  registered: userData.registered instanceof Date ? userData.registered : new Date(userData.registered),
+  last_seen: userData.last_seen instanceof Date ? userData.last_seen : new Date(userData.last_seen),
+  sprint_availability: userData.sprint_availability ?? legacySprintAvailability,
   telegram: {
     username: userData.telegram.username,
     first_name: userData.telegram.first_name,
@@ -78,5 +93,6 @@ export const userDataToSafeLLMUserData = (userData: UserData): SafeLLMUserData =
   trello: {
     id: userData.trello.id,
   },
-});
+  };
+};
 

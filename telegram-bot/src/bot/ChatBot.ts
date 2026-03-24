@@ -1,14 +1,20 @@
 import { Telegraf, Context } from 'telegraf';
 import { message } from 'telegraf/filters';
 import { logger } from '../config/logger';
-import { Project } from '../project/Project';
+import { env } from '../config/environment';
+import { MentionThreadMessage, Project } from '../project/Project';
+import { MessageRecord, MsgHistory } from './MsgHistory';
 
 export class ChatBot {
   private bot: Telegraf;
   private botUsername: string | undefined;
+  private readonly msgHistory: MsgHistory;
 
   constructor(token: string) {
-    this.bot = new Telegraf(token);
+    this.bot = new Telegraf(token, {
+      handlerTimeout: env.TELEGRAM_HANDLER_TIMEOUT_SECONDS * 1000
+    });
+    this.msgHistory = new MsgHistory();
     this.setupHandlers();
   }
 
@@ -21,6 +27,15 @@ export class ChatBot {
   }
 
   private setupHandlers(): void {
+    this.bot.catch((error, ctx) => {
+      logger.error('Unhandled Telegraf error while processing update', {
+        error: error instanceof Error ? error.message : String(error),
+        updateType: ctx.updateType,
+        chatId: ctx.chat?.id,
+        userId: ctx.from?.id
+      });
+    });
+
     // Log all updates for debugging
     this.bot.use((ctx, next) => {
       logger.debug('Received update', { 
@@ -48,17 +63,40 @@ export class ChatBot {
       // Handle group chats
       const chatId = ctx.chat.id;
       const project = await Project.getProject(chatId);
+      const currentMessageRecord = this.toMessageRecord(ctx.message, chatId);
 
-      // Check if this is a reply to a bot message
-      let isReplyToBot = false;
-      if (ctx.message && 'reply_to_message' in ctx.message && ctx.message.reply_to_message) {
-        const replyToMessage = ctx.message.reply_to_message;
-        const isBotMessage = replyToMessage.from?.id === ctx.botInfo.id;
-        
-        if (isBotMessage) {
-          isReplyToBot = true;
+      let botRepliedToCurrentMessage = false;
+      const originalSendMessage = ctx.telegram.sendMessage.bind(ctx.telegram);
+      ctx.telegram.sendMessage = async (...args) => {
+        const [targetChatId] = args;
+        const result = await originalSendMessage(...args);
+
+        if (targetChatId === chatId) {
+          botRepliedToCurrentMessage = true;
+
+          const replyToId = this.extractReplyToMessageIdFromSendMessageArgs(args, result);
+          this.ensureMessageExists(chatId, replyToId, currentMessageRecord, ctx);
+          this.msgHistory.addMessage(this.toMessageRecord(result, chatId, replyToId));
+        }
+
+        return result;
+      };
+
+      try {
+        // Check if this is a reply to a bot message
+        let isReplyToBot = false;
+        if (ctx.message && 'reply_to_message' in ctx.message && ctx.message.reply_to_message) {
+          const replyToMessage = ctx.message.reply_to_message;
+          const isBotMessage = replyToMessage.from?.id === ctx.botInfo.id;
           
-          // TODO: build a message history based on logging related messages in a database
+          if (isBotMessage) {
+            isReplyToBot = true;
+
+            if (this.getMessageFromHistory(chatId, replyToMessage.message_id) === null) {
+              this.msgHistory.addMessage(this.toMessageRecord(replyToMessage, chatId));
+            }
+
+            this.msgHistory.addMessage(currentMessageRecord);
 
         //   // Build message history chain
         //   const messageHistory: Array<{
@@ -96,10 +134,9 @@ export class ChatBot {
         //     messageHistory: messageHistory,
         //     historyLength: messageHistory.length
         //   });
+          }
         }
-      }
 
-      try {
         // Check if it's a command
         if (text.startsWith('/')) {
           const parts = text.split(' ');
@@ -110,31 +147,134 @@ export class ChatBot {
           const restText = parts.slice(1).join(' ');
         
           await project.onCommand(ctx, command, restText);
+
+          if (botRepliedToCurrentMessage) {
+            this.msgHistory.addMessage(currentMessageRecord);
+          }
+
           return;
         }
 
         // If it's a reply to bot, treat as mention
         if (isReplyToBot) {
-          await project.onMention(ctx, text, botUsername);
+          const threadHistory = this.getThreadHistory(chatId, currentMessageRecord.msg_id);
+          await project.onMention(ctx, text, botUsername, threadHistory);
+
+          if (botRepliedToCurrentMessage) {
+            this.msgHistory.addMessage(currentMessageRecord);
+          }
+
           return;
         }
 
         // Check if it's a mention
         if (await this.isMentioned(ctx, text)) {
           await project.onMention(ctx, text, botUsername);
+
+          if (botRepliedToCurrentMessage) {
+            this.msgHistory.addMessage(currentMessageRecord);
+          }
+
           return;
         }
 
         // Regular message
         await project.onMessage(ctx, text);
+
+        if (botRepliedToCurrentMessage) {
+          this.msgHistory.addMessage(currentMessageRecord);
+        }
       } catch (error) {
         logger.error('Error handling message', {
           error: error instanceof Error ? error.message : String(error),
           chatId,
           text
         });
+      } finally {
+        ctx.telegram.sendMessage = originalSendMessage;
       }
     });
+  }
+
+  private toMessageRecord(
+    message: {
+      message_id: number;
+      from?: { id: number };
+      text?: string;
+      date?: number;
+      reply_to_message?: { message_id: number };
+    },
+    chatId: number,
+    forcedReplyToId?: number | null
+  ): MessageRecord {
+    return {
+      chat_id: chatId,
+      msg_id: message.message_id,
+      from: message.from?.id ?? 0,
+      text: typeof message.text === 'string' ? message.text : null,
+      msg_timestamp: message.date ?? Math.floor(Date.now() / 1000),
+      reply_to_id: forcedReplyToId ?? message.reply_to_message?.message_id ?? null
+    };
+  }
+
+  private extractReplyToMessageIdFromSendMessageArgs(
+    args: unknown[],
+    sentMessage: { reply_to_message?: { message_id: number } }
+  ): number | null {
+    const extra = args.length > 2 && typeof args[2] === 'object' && args[2] !== null
+      ? args[2] as {
+        reply_parameters?: { message_id?: unknown };
+        reply_to_message_id?: unknown;
+      }
+      : undefined;
+
+    const fromReplyParameters = extra?.reply_parameters?.message_id;
+    if (typeof fromReplyParameters === 'number') {
+      return fromReplyParameters;
+    }
+
+    const fromReplyToMessageId = extra?.reply_to_message_id;
+    if (typeof fromReplyToMessageId === 'number') {
+      return fromReplyToMessageId;
+    }
+
+    const fromMessage = sentMessage.reply_to_message?.message_id;
+    return typeof fromMessage === 'number' ? fromMessage : null;
+  }
+
+  private getMessageFromHistory(chatId: number, msgId: number): MessageRecord | null {
+    return this.msgHistory.getMessage(chatId, msgId);
+  }
+
+  private getThreadHistory(chatId: number, msgId: number): MentionThreadMessage[] {
+    return this.msgHistory.getMessageWithAncestors(chatId, msgId);
+  }
+
+  private ensureMessageExists(
+    chatId: number,
+    msgId: number | null,
+    currentMessageRecord: MessageRecord,
+    ctx: Context
+  ): void {
+    if (msgId === null) {
+      return;
+    }
+
+    if (this.getMessageFromHistory(chatId, msgId) !== null) {
+      return;
+    }
+
+    if (msgId === currentMessageRecord.msg_id) {
+      this.msgHistory.addMessage(currentMessageRecord);
+      return;
+    }
+
+    if (ctx.message && 'reply_to_message' in ctx.message && ctx.message.reply_to_message) {
+      const replyToMessage = ctx.message.reply_to_message;
+      if (replyToMessage.message_id === msgId) {
+        this.msgHistory.addMessage(this.toMessageRecord(replyToMessage, chatId));
+      }
+    }
   }
 
   /**
@@ -193,6 +333,7 @@ export class ChatBot {
    * Stop the bot
    */
   stop(reason?: string): void {
+    this.msgHistory.close();
     this.bot.stop(reason);
     logger.info('Bot stopped', { reason });
   }

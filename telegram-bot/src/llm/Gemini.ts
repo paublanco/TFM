@@ -102,6 +102,7 @@ export class Gemini implements LLMProvider {
       let chat = model.startChat();
 
       // Send initial message
+      logger.debug(`Sending initial message to Gemini`);
       let result = await chat.sendMessage(userPrompt);
       let response = result.response;
 
@@ -110,50 +111,51 @@ export class Gemini implements LLMProvider {
       while (functionCalls && functionCalls.length > 0) {
         logger.debug(`Pending functionCalls: ${functionCalls.length}`);
 
-        const functionCall = functionCalls[0];
-        const { name, args } = functionCall;
+        // Process all function calls and collect responses
+        const functionResponses: any[] = [];
+        
+        for (const functionCall of functionCalls) {
+          const { name, args } = functionCall;
 
-        logger.debug(`Gemini requested tool: ${name}`, { args });
+          logger.debug(`Gemini requested tool: ${name}`, { args });
 
-        const target = toolRegistry.get(name);
-        if (!target) {
-          logger.warn(`Unknown tool requested: ${name}`);
-          result = await chat.sendMessage([
-            {
+          const target = toolRegistry.get(name);
+          if (!target) {
+            logger.warn(`Unknown tool requested: ${name}`);
+            functionResponses.push({
               functionResponse: {
                 name,
                 response: {
                   output: `Unknown tool: ${name}`,
                 },
               },
-            },
-          ]);
-          response = result.response;
-          functionCalls = response.functionCalls();
-          continue;
-        }
+            });
+            continue;
+          }
 
-        // Call the MCP tool
-        const mcpResult = await target.client.callTool({
-          name: target.toolName,
-          arguments: args as any,
-        });
+          // Call the MCP tool
+          const mcpResult = await target.client.callTool({
+            name: target.toolName,
+            arguments: args as any,
+          });
 
-        const toolOutput = mcpResult.content
-          .map((c: any) => (c.type === "text" ? c.text : ""))
-          .join("\n");
-        
-        logger.debug(`Tool response: ${name}`, toolOutput);
+          const toolOutput = mcpResult.content
+            .map((c: any) => (c.type === "text" ? c.text : ""))
+            .join("\n");
+          
+          // logger.debug(`Tool response: ${name}`, toolOutput);
 
-        // Send tool response back to the chat
-        result = await chat.sendMessage([
-          {
+          functionResponses.push({
             functionResponse: {
               name,
               response: { output: toolOutput },
             },
-          },
-        ]);
+          });
+        }
+
+        // Send all tool responses back to the chat in a single message
+        logger.debug(`Sending result to Gemini`); 
+        result = await chat.sendMessage(functionResponses);
 
         response = result.response;
         functionCalls = response.functionCalls();

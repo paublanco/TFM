@@ -18,6 +18,14 @@ export interface LLMProvider {
   ask(prompt: string, systemPrompt: string, mcps?: any[]): Promise<ILLMResponse>;
 }
 
+export interface LLMThreadHistoryMessage {
+  msg_id: number;
+  from_uuid: string;
+  text: string;
+  msg_timestamp: number;
+  reply_to_id: number | null;
+}
+
 export class LLM {
   protected systemPrompt: string;
   protected totalTokensUsed: number = 0;
@@ -77,5 +85,20 @@ export class LLM {
    */
   resetTokenCounter(): void {
     this.totalTokensUsed = 0;
+  }
+
+  protected buildThreadContextText(prompt: string, threadHistory?: LLMThreadHistoryMessage[]): string {
+    if (!threadHistory || threadHistory.length === 0) {
+      return prompt;
+    }
+
+    const serializedHistory = threadHistory
+      .map(message => {
+        const compactText = message.text.replace(/\n/g, ' ').trim();
+        return `[msg_id=${message.msg_id} from_uuid=${message.from_uuid} ts=${message.msg_timestamp}] ${compactText}`;
+      })
+      .join('\n');
+
+    return `<thread_history>\n${serializedHistory}\n</thread_history>\n\n<current_message>\n${prompt}\n</current_message>`;
   }
 }
