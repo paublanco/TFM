@@ -10,13 +10,13 @@ export interface Sprint {
     totalCost: number;
 }
 
-export interface ProbleSolution {
+export interface ProblemSolution {
     sprints: Sprint[];
     totalSprints: number;
 }
 
 export class ProblemSolver {
-    public static solveProblem(problem: ProblemInfo, options?: Partial<SchedulerOptions>): ProbleSolution {
+    public static solveProblem(problem: ProblemInfo, options?: Partial<SchedulerOptions>): ProblemSolution {
         const scheduler = new GreedyProblemScheduler(problem, options);
         const solution = scheduler.solve();
 
@@ -31,7 +31,7 @@ export class ProblemSolver {
         return scheduler.solve();
     }
 
-    private static toLegacySolution(problem: ProblemInfo, solution: ProblemSolution): ProbleSolution {
+    private static toLegacySolution(problem: ProblemInfo, solution: ProblemSolution): ProblemSolution {
         const taskByName = new Map(problem.tasks.map((task) => [task.name, task]));
 
         const sprints: Sprint[] = solution.sprints.map((sprintPlan: SprintPlan) => {

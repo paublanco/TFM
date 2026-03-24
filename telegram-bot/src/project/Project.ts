@@ -499,14 +499,14 @@ export class Project {
             continue;
           }
 
-          const currentAvailability = userData.sprint_availablity;
+          const currentAvailability = userData.sprint_availability;
           if (currentAvailability === update.availability) {
             continue;
           }
 
           this.projectData.users[i] = {
             ...userData,
-            sprint_availablity: update.availability
+            sprint_availability: update.availability
           };
           configurationUpdated = true;
           updatesByUuid.delete(userData.uuid);
@@ -665,8 +665,8 @@ export class Project {
       );
       const capacityByMemberId = new Map<string, number>();
       for (const user of this.projectData.users) {
-        if (user.trello?.id && typeof user.sprint_availablity === 'number') {
-          capacityByMemberId.set(user.trello.id, user.sprint_availablity);
+        if (user.trello?.id && typeof user.sprint_availability === 'number') {
+          capacityByMemberId.set(user.trello.id, user.sprint_availability);
         }
       }
       tasks.members = tasks.members
@@ -682,7 +682,7 @@ export class Project {
       const res = ProblemSolver.solveProblem(tasks);
       await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
       const sprintsCreated = await trelloTasks.applyGreedyPlan(res);
-      trelloTasks.cleanLists();
+      await trelloTasks.cleanLists();
       await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg!.message_id);
     } finally {
       await trelloTasks.close();

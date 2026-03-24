@@ -29,7 +29,7 @@ export interface ProjectUserData {
   uuid: string;
   registered: string; // ISO date string
   last_seen: string; // ISO date string
-  sprint_availablity?: number;
+  sprint_availability?: number;
   telegram: {
     id: number;
     username?: string;
@@ -84,7 +84,7 @@ export const userDataToSafeLLMUserData = (userData: AnyUserData): SafeLLMUserDat
   uuid: userData.uuid,
   registered: userData.registered instanceof Date ? userData.registered : new Date(userData.registered),
   last_seen: userData.last_seen instanceof Date ? userData.last_seen : new Date(userData.last_seen),
-  sprint_availablity: userData.sprint_availablity ?? legacySprintAvailability,
+  sprint_availablity: userData.sprint_availability ?? legacySprintAvailability,
   telegram: {
     username: userData.telegram.username,
     first_name: userData.telegram.first_name,

@@ -13,14 +13,14 @@ export class PersistenceService {
       ...projectData,
       users: projectData.users.map(user => {
         const legacyUser = user as ProjectUserData & { sprintAvailability?: number };
-        const normalizedAvailability = legacyUser.sprint_availablity ?? legacyUser.sprintAvailability;
+        const normalizedAvailability = legacyUser.sprint_availability ?? legacyUser.sprintAvailability;
         const { sprintAvailability: _legacyField, ...restUser } = legacyUser;
 
         return normalizedAvailability === undefined
           ? restUser
           : {
             ...restUser,
-            sprint_availablity: normalizedAvailability
+            sprint_availability: normalizedAvailability
           };
       })
     };
