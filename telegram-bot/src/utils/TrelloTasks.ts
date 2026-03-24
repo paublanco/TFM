@@ -714,7 +714,7 @@ export class TrelloTasks {
     }
 
     try {
-      const boardId = this.ensureBoardId();
+      this.ensureBoardId();
       let deletedCount = 0;
 
       // Step 1: Get all lists from the board

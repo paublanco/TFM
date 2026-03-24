@@ -1,6 +1,6 @@
 import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
-import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
+import { ILLMResponse, LLM, LLMProvider, LLMThreadHistoryMessage } from '../llm/LLM';
 
 export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' |'OTHER';
 
@@ -14,6 +14,25 @@ const SYSTEM_PROMPT = `
 ## ROLE & IDENTITY
 You are a specialized academic assistant for Telegram project groups. Your persona is that of a university tutor: professional, polite, precise, and helpful.
 You will find the user question surrounded in the <user_question> tags and your name (used in mentions) in the bot_name attribute of the <user_question> tag.
+
+## USER QUESTION INPUT FORMAT
+The content inside <user_question> is provided in one of these formats:
+1) Plain question text.
+2) Structured format with thread context:
+<thread_history>
+[msg_id=<number> from_uuid=<internal_uuid> ts=<unix_seconds>] <message_text>
+...
+</thread_history>
+
+<current_message>
+[current user message]
+</current_message>
+
+Rules:
+- from_uuid is an internal project UUID (not Telegram id, not username).
+- Use <current_message> as the direct user request.
+- Use <thread_history> only as context.
+- Never request or infer Telegram ids.
 
 ## MISSION
 Your sole mission is to classify the intention of the user's question. Your response must include one of the following intentions:
@@ -48,8 +67,13 @@ export class IntentionAgent extends LLM {
     super({ systemPrompt }, resolvedProvider);
   }
 
-  async askIntention(prompt: string, botUserName: string, askerUuid?: string): Promise<IntentionLLMResponse> {
-    const fullPrompt = this.buildPrompt(prompt, botUserName, askerUuid);
+  async askIntention(
+    prompt: string,
+    botUserName: string,
+    askerUuid?: string,
+    threadHistory?: LLMThreadHistoryMessage[]
+  ): Promise<IntentionLLMResponse> {
+    const fullPrompt = this.buildPrompt(prompt, botUserName, askerUuid, threadHistory);
     logger.debug('Asking IntentionAgent with prompt', { fullPrompt });
 
     // Use base class ask method with the updated context
@@ -65,9 +89,15 @@ export class IntentionAgent extends LLM {
     return this.parseResponse(response);
   }
 
-  private buildPrompt(prompt: string, botUserName: string, askerUuid?: string): string {
+  private buildPrompt(
+    prompt: string,
+    botUserName: string,
+    askerUuid?: string,
+    threadHistory?: LLMThreadHistoryMessage[]
+  ): string {
     const resolvedAskerUuid = askerUuid || 'unknown';
-    return `\n\n<user_question uuid_asker="${resolvedAskerUuid}" bot_name="${botUserName}">\n${prompt}\n</user_question>`;
+    const promptWithContext = this.buildThreadContextText(prompt, threadHistory);
+    return `\n\n<user_question uuid_asker="${resolvedAskerUuid}" bot_name="${botUserName}">\n${promptWithContext}\n</user_question>`;
   }
 
   /**

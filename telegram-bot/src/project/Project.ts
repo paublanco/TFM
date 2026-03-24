@@ -10,10 +10,20 @@ import { randomUUID } from 'crypto';
 import { PlanningAgent } from '../agents/PlanningAgent';
 // import { PDDLExtractorAgent } from '../agents/PDDLExtractorAgent';
 import { GeneralLanguageAgent } from '../agents/GeneralLanguageAgent';
+import { LLMThreadHistoryMessage } from '../llm/LLM';
 import { TrelloTasks } from '../utils/TrelloTasks';
 import { Message } from '@telegraf/types';
 import { ProblemSolver } from '../utils/ProblemSolver';
 import { SprintsAgent } from '../agents/SprintsAgent';
+
+export interface MentionThreadMessage {
+  chat_id: number;
+  msg_id: number;
+  from: number;
+  text: string | null;
+  msg_timestamp: number;
+  reply_to_id: number | null;
+}
 
 export class Project {
   // Global configuration: project instances indexed by project id
@@ -217,7 +227,12 @@ export class Project {
   /**
    * Handle mentions of the bot
    */
-  async onMention(ctx: Context, text: string, botUserName: string): Promise<void> {
+  async onMention(
+    ctx: Context,
+    text: string,
+    botUserName: string,
+    threadHistory?: MentionThreadMessage[]
+  ): Promise<void> {
     await this.trackUser(ctx);
 
     logger.debug('Bot mentioned', {
@@ -268,10 +283,16 @@ export class Project {
       }
 
       const sanitizedText = validationResult.sanitizedText || text;
+      const sanitizedThreadHistory = this.sanitizeMentionThreadHistory(threadHistory);
       const askerUser = ctx.from
         ? this.projectData.users.find(user => user.telegram.id === ctx.from!.id)
         : undefined;
-      const intentionResponse = await this.intentionAgent.askIntention(sanitizedText, botUserName, askerUser?.uuid);
+      const intentionResponse = await this.intentionAgent.askIntention(
+        sanitizedText,
+        botUserName,
+        askerUser?.uuid,
+        sanitizedThreadHistory
+      );
 
       if (!intentionResponse.validIntention || intentionResponse.intention === 'OTHER') {
         const fallbackMessage = 'Sorry, I could not process your message.';
@@ -289,7 +310,8 @@ export class Project {
             messageId,
             sanitizedText,
             botUserName,
-            askerUser
+            askerUser,
+            sanitizedThreadHistory
           );
           break;
         // TODO: temporary: separate agents or remove PDDL intention
@@ -301,7 +323,8 @@ export class Project {
               messageId,
               sanitizedText,
               botUserName,
-              askerUser
+              askerUser,
+              sanitizedThreadHistory
             );
           } else {
             await this.handleSprintsIntention(
@@ -310,7 +333,8 @@ export class Project {
               messageId,
               sanitizedText,
               botUserName,
-              askerUser
+              askerUser,
+              sanitizedThreadHistory
             );
           }
           break;
@@ -346,13 +370,48 @@ export class Project {
 
   }
 
+  private sanitizeMentionThreadHistory(threadHistory?: MentionThreadMessage[]): LLMThreadHistoryMessage[] | undefined {
+    if (!threadHistory || threadHistory.length === 0) {
+      return undefined;
+    }
+
+    return threadHistory.map(message => {
+      const rawText = message.text ?? '';
+      let sanitizedText = '';
+
+      if (rawText.length > 0) {
+        const sanitizedResult = validateUserInput(rawText, {
+          chatId: this.projectData.id
+        });
+
+        sanitizedText = sanitizedResult.isValid
+          ? (sanitizedResult.sanitizedText || '')
+          : rawText.replace(/[\x00-\x1F\x7F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 4000);
+      }
+
+      return {
+        msg_id: message.msg_id,
+        from_uuid: this.resolveTelegramUserUuid(message.from),
+        text: sanitizedText,
+        msg_timestamp: message.msg_timestamp,
+        reply_to_id: message.reply_to_id
+      };
+    });
+  }
+
+  private resolveTelegramUserUuid(telegramId: number): string {
+    const user = this.projectData.users.find(projectUser => projectUser.telegram.id === telegramId);
+    return user?.uuid || 'unknown';
+  }
+
   private async handleConfigurationIntention(
     ctx: Context,
     chatId: number,
     messageId: number,
     sanitizedText: string,
     botUserName: string,
-    askerUser?: ProjectUserData
+    askerUser?: ProjectUserData,
+    threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
     if (!this.configAgent) {
       await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
@@ -365,7 +424,8 @@ export class Project {
       sanitizedText,
       this.projectData,
       botUserName,
-      askerUser
+      askerUser,
+      threadHistory
     );
 
     // Apply Trello updates if any
@@ -485,7 +545,8 @@ export class Project {
     messageId: number,
     sanitizedText: string,
     botUserName: string,
-    askerUser?: ProjectUserData
+    askerUser?: ProjectUserData,
+    threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
     if (!this.planningAgent) {
       await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
@@ -498,7 +559,8 @@ export class Project {
       sanitizedText,
       this.projectData,
       botUserName,
-      askerUser
+      askerUser,
+      threadHistory
     );
 
     // Send the user message to Telegram
@@ -513,7 +575,8 @@ export class Project {
     messageId: number,
     sanitizedText: string,
     botUserName: string,
-    askerUser?: ProjectUserData
+    askerUser?: ProjectUserData,
+    threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
     if (!this.sprintsAgent) {
       await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
@@ -526,7 +589,8 @@ export class Project {
       sanitizedText,
       this.projectData,
       botUserName,
-      askerUser
+      askerUser,
+      threadHistory
     );
 
     // Send the user message to Telegram

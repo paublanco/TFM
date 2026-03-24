@@ -1,6 +1,6 @@
 import { logger } from '../config/logger';
-import { Gemini, GeminiConfig } from '../llm/Gemini';
-import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
+import { GeminiConfig } from '../llm/Gemini';
+import { ILLMResponse, LLM, LLMProvider, LLMThreadHistoryMessage } from '../llm/LLM';
 import { IMCPProvider } from '../llm/MCPProvider';
 import { TrelloMCPProvider } from '../llm/TrelloMCPProvider';
 import { ProjectData, ProjectUserData, userDataToSafeLLMUserData } from '../project/types';
@@ -10,7 +10,7 @@ import { ProjectData, ProjectUserData, userDataToSafeLLMUserData } from '../proj
 export class TasksAgent extends LLM {
   private trelloMCP: IMCPProvider | null = null;
 
-  constructor(config: GeminiConfig, provider: LLMProvider, systemPrompt: string) {
+  constructor(_config: GeminiConfig, provider: LLMProvider, systemPrompt: string) {
     super({ systemPrompt }, provider);
     this.initializeTrello();
   }
@@ -31,8 +31,14 @@ export class TasksAgent extends LLM {
     }
   }
 
-  async askPlanning(prompt: string, projectData: ProjectData, botUserName: string, askerUser?: ProjectUserData): Promise<ILLMResponse> {
-    const fullPrompt = this.buildPrompt(prompt, projectData, botUserName, askerUser);
+  async askPlanning(
+    prompt: string,
+    projectData: ProjectData,
+    botUserName: string,
+    askerUser?: ProjectUserData,
+    threadHistory?: LLMThreadHistoryMessage[]
+  ): Promise<ILLMResponse> {
+    const fullPrompt = this.buildPrompt(prompt, projectData, botUserName, askerUser, threadHistory);
     logger.debug('Asking PlanningAgent with prompt', { fullPrompt });
 
     // Use askWithMCPs if Trello MCP is available, otherwise use regular ask
@@ -53,7 +59,13 @@ export class TasksAgent extends LLM {
    * Build an enhanced prompt with project info and question with asker identification
    */
   // TODO: unify with ConfigAgent
-  private buildPrompt(prompt: string, projectData: ProjectData, botUserName: string, askerUser?: ProjectUserData): string {
+  private buildPrompt(
+    prompt: string,
+    projectData: ProjectData,
+    botUserName: string,
+    askerUser?: ProjectUserData,
+    threadHistory?: LLMThreadHistoryMessage[]
+  ): string {
     const projectInfo = {
       ...projectData,
       statement: projectData.statement || '',
@@ -61,10 +73,12 @@ export class TasksAgent extends LLM {
     };
     let enhancedPrompt = `<project_info>\n${JSON.stringify(projectInfo, null, 2)}\n</project_info>`;
 
+    const promptWithContext = this.buildThreadContextText(prompt, threadHistory);
+
     if (askerUser) {
-      enhancedPrompt += `\n\n<user_question uuid_asker="${askerUser.uuid}" bot_name="${botUserName}">\n${prompt}\n</user_question>`;
+      enhancedPrompt += `\n\n<user_question uuid_asker="${askerUser.uuid}" bot_name="${botUserName}">\n${promptWithContext}\n</user_question>`;
     } else {
-      enhancedPrompt += `\n\n<user_question uuid_asker="unknown" bot_name="${botUserName}">\n${prompt}\n</user_question>`;
+      enhancedPrompt += `\n\n<user_question uuid_asker="unknown" bot_name="${botUserName}">\n${promptWithContext}\n</user_question>`;
     }
 
     return enhancedPrompt;

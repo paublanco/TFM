@@ -1,7 +1,7 @@
 import { Gemini, GeminiConfig } from '../llm/Gemini';
 import { logger } from '../config/logger';
 import { ProjectData, ProjectUserData, userDataToSafeLLMUserData } from '../project/types';
-import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
+import { ILLMResponse, LLM, LLMProvider, LLMThreadHistoryMessage } from '../llm/LLM';
 
 export interface TrelloUpdate {
   uuid: string;
@@ -31,6 +31,25 @@ const SYSTEM_PROMPT = `
 ## ROLE & IDENTITY
 You are a specialized academic assistant for Telegram project groups. Your persona is that of a university tutor: professional, polite, precise, and helpful.
 You will find the user question surrounded in the <user_question> tags and your name (used in mentions) in the bot_name attribute of the <user_question> tag.
+
+## USER QUESTION INPUT FORMAT
+The content inside <user_question> is provided in one of these formats:
+1) Plain question text.
+2) Structured format with thread context:
+<thread_history>
+[msg_id=<number> from_uuid=<internal_uuid> ts=<unix_seconds>] <message_text>
+...
+</thread_history>
+
+<current_message>
+[current user message]
+</current_message>
+
+Rules:
+- from_uuid is an internal project UUID (not Telegram id, not username).
+- Use <current_message> as the direct user request.
+- Use <thread_history> only as context.
+- Never request or infer Telegram ids.
 
 ## MISSION
 Your sole mission is to answer questions based EXCLUSIVELY on the information provided within the <project_info> tags. 
@@ -149,8 +168,14 @@ export class ConfigAgent extends LLM {
    * @param askerUser Information about the user asking the question
    * @returns Response with user message, Trello updates, and token usage
    */
-  async askProject(prompt: string, projectData: ProjectData, botUserName: string, askerUser?: ProjectUserData): Promise<ProjectLLMResponse> {
-    const fullPrompt = this.buildPrompt(prompt, projectData, botUserName, askerUser);
+  async askProject(
+    prompt: string,
+    projectData: ProjectData,
+    botUserName: string,
+    askerUser?: ProjectUserData,
+    threadHistory?: LLMThreadHistoryMessage[]
+  ): Promise<ProjectLLMResponse> {
+    const fullPrompt = this.buildPrompt(prompt, projectData, botUserName, askerUser, threadHistory);
     logger.debug('Asking ConfigAgent with prompt', { fullPrompt });
 
     // Use base class ask method with the updated context
@@ -274,7 +299,13 @@ export class ConfigAgent extends LLM {
   /**
    * Build an enhanced prompt with project info and question with asker identification
    */
-  private buildPrompt(prompt: string, projectData: ProjectData, botUserName: string, askerUser?: ProjectUserData): string {
+  private buildPrompt(
+    prompt: string,
+    projectData: ProjectData,
+    botUserName: string,
+    askerUser?: ProjectUserData,
+    threadHistory?: LLMThreadHistoryMessage[]
+  ): string {
     const projectInfo = {
       ...projectData,
       statement: projectData.statement || '',
@@ -304,10 +335,12 @@ export class ConfigAgent extends LLM {
       '}'
     ].join('\n')}\n</project_info_format>\n\n<project_info>\n${JSON.stringify(projectInfo, null, 2)}\n</project_info>`;
 
+    const promptWithContext = this.buildThreadContextText(prompt, threadHistory);
+
     if (askerUser) {
-      enhancedPrompt += `\n\n<user_question uuid_asker="${askerUser.uuid}" bot_name="${botUserName}">\n${prompt}\n</user_question>`;
+      enhancedPrompt += `\n\n<user_question uuid_asker="${askerUser.uuid}" bot_name="${botUserName}">\n${promptWithContext}\n</user_question>`;
     } else {
-      enhancedPrompt += `\n\n<user_question uuid_asker="unknown" bot_name="${botUserName}">\n${prompt}\n</user_question>`;
+      enhancedPrompt += `\n\n<user_question uuid_asker="unknown" bot_name="${botUserName}">\n${promptWithContext}\n</user_question>`;
     }
 
     return enhancedPrompt;
