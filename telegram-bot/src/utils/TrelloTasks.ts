@@ -552,6 +552,10 @@ export class TrelloTasks {
       const allTaskByName = new Map<string, Task>();
       for (const sprint of res.sprints) {
         for (const task of sprint.tasks) {
+          if (!task.name) {
+            logger.warn(`Skipping task without valid name in greedy solution payload: ${task.fullName}`);
+            continue;
+          }
           allTaskByName.set(task.name, task);
         }
       }

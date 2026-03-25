@@ -42,10 +42,11 @@ export class GreedyProblemScheduler {
     const remaining = new Set<string>();
 
     for (const task of this.tasks) {
+      const taskName = this.requireTaskName(task);
       if (task.dueComplete) {
-        completed.add(task.name);
+        completed.add(taskName);
       } else {
-        remaining.add(task.name);
+        remaining.add(taskName);
       }
     }
 
@@ -97,7 +98,7 @@ export class GreedyProblemScheduler {
       const completedForReadiness = new Set<string>([...alreadyCompleted, ...sprintCompleted]);
       const readyTasks = this.analyzer
         .getReadyTasks(completedForReadiness, remaining)
-        .filter((task) => !sprintCompleted.has(task.name));
+        .filter((task) => !sprintCompleted.has(this.requireTaskName(task)));
 
       const candidate = this.chooseBestCandidate(
         readyTasks,
@@ -109,16 +110,17 @@ export class GreedyProblemScheduler {
         break;
       }
 
+      const candidateTaskName = this.requireTaskName(candidate.task);
       assignments.push({
-        taskName: candidate.task.name,
+        taskName: candidateTaskName,
         memberUsername: candidate.member.trelloUsername,
         cost: candidate.task.estimate,
         lockedToMember: this.getLockedMemberUsername(candidate.task) !== null,
       });
 
       memberLoad[candidate.member.trelloUsername] += candidate.task.estimate;
-      sprintCompleted.add(candidate.task.name);
-      sprintPathCostByTask.set(candidate.task.name, candidate.sprintPathCost);
+      sprintCompleted.add(candidateTaskName);
+      sprintPathCostByTask.set(candidateTaskName, candidate.sprintPathCost);
     }
 
     const totalCost = assignments.reduce((sum, assignment) => sum + assignment.cost, 0);
@@ -177,7 +179,7 @@ export class GreedyProblemScheduler {
     capacityLimit: number,
     isLockedTask: boolean
   ): number {
-    const priority = this.getTaskPriority(task.name);
+    const priority = this.getTaskPriority(this.requireTaskName(task));
     const remainingAfter = capacityLimit - (usedCapacity + task.estimate);
     const fitScore = capacityLimit === 0 ? 0 : 1 - remainingAfter / capacityLimit;
 
@@ -205,7 +207,16 @@ export class GreedyProblemScheduler {
       return a.task.estimate - b.task.estimate;
     }
 
-    return b.task.name.localeCompare(a.task.name);
+    const bTaskName = this.requireTaskName(b.task);
+    const aTaskName = this.requireTaskName(a.task);
+    return bTaskName.localeCompare(aTaskName);
+  }
+
+  private requireTaskName(task: Task): string {
+    if (!task.name) {
+      throw new Error(`Task has no valid name: ${task.fullName}`);
+    }
+    return task.name;
   }
 
   private getTaskPriority(taskName: string): TaskPriorityInfo {

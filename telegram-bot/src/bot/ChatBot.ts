@@ -194,6 +194,28 @@ export class ChatBot {
         ctx.telegram.sendMessage = originalSendMessage;
       }
     });
+
+    this.bot.on('callback_query', async (ctx) => {
+      try {
+        const callbackMessage = 'message' in ctx.callbackQuery ? ctx.callbackQuery.message : undefined;
+        if (!callbackMessage || !('chat' in callbackMessage)) {
+          await ctx.answerCbQuery('Unsupported callback context.');
+          return;
+        }
+
+        const chatId = callbackMessage.chat.id;
+        const project = await Project.getProject(chatId);
+        await project.onCallbackQuery(ctx);
+      } catch (error) {
+        logger.error('Error handling callback query', {
+          error: error instanceof Error ? error.message : String(error),
+          chatId: ctx.chat?.id,
+          userId: ctx.from?.id
+        });
+
+        await ctx.answerCbQuery('Failed to process action. Please try again.').catch(() => undefined);
+      }
+    });
   }
 
   private toMessageRecord(

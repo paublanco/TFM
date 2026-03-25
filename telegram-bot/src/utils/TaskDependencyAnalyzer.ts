@@ -12,23 +12,26 @@ export class TaskDependencyAnalyzer {
     this.predecessorCount = new Map();
 
     for (const task of tasks) {
-      if (this.byName.has(task.name)) {
-        throw new Error(`Duplicate task name found: ${task.name}`);
+      const taskName = this.requireTaskName(task);
+      if (this.byName.has(taskName)) {
+        throw new Error(`Duplicate task name found: ${taskName}`);
       }
-      this.byName.set(task.name, task);
-      this.successors.set(task.name, []);
-      this.predecessorCount.set(task.name, 0);
+      this.byName.set(taskName, task);
+      this.successors.set(taskName, []);
+      this.predecessorCount.set(taskName, 0);
     }
 
     for (const task of tasks) {
+      const taskName = this.requireTaskName(task);
       for (const predecessorName of task.predecessors) {
         const predecessor = this.byName.get(predecessorName);
         if (!predecessor) {
-          throw new Error(`Task ${task.name} depends on unknown predecessor ${predecessorName}`);
+          throw new Error(`Task ${taskName} depends on unknown predecessor ${predecessorName}`);
         }
 
-        this.successors.get(predecessor.name)?.push(task.name);
-        this.predecessorCount.set(task.name, (this.predecessorCount.get(task.name) ?? 0) + 1);
+        const predecessorNameSafe = this.requireTaskName(predecessor);
+        this.successors.get(predecessorNameSafe)?.push(taskName);
+        this.predecessorCount.set(taskName, (this.predecessorCount.get(taskName) ?? 0) + 1);
       }
     }
 
@@ -185,5 +188,12 @@ export class TaskDependencyAnalyzer {
     };
 
     return depth(taskName);
+  }
+
+  private requireTaskName(task: Task): string {
+    if (!task.name) {
+      throw new Error(`Task has no valid name: ${task.fullName}`);
+    }
+    return task.name;
   }
 }
