@@ -29,7 +29,9 @@ The content inside <user_question> is provided in one of these formats:
 </current_message>
 
 Rules:
-- from_uuid is an internal project UUID (not Telegram id, not username).
+- from_uuid is either:
+  - an internal project UUID for project members (never Telegram id, never username), or
+  - the bot name from the bot_name attribute when the message was sent by the bot.
 - Use <current_message> as the direct user request.
 - Use <thread_history> only as context.
 - Never request or infer Telegram ids.

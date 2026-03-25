@@ -301,7 +301,11 @@ export class Project {
       }
 
       const sanitizedText = validationResult.sanitizedText || text;
-      const sanitizedThreadHistory = this.sanitizeMentionThreadHistory(threadHistory);
+      const sanitizedThreadHistory = this.sanitizeMentionThreadHistory(
+        threadHistory,
+        botUserName,
+        ctx.botInfo?.id
+      );
       const askerUser = ctx.from
         ? this.projectData.users.find(user => user.telegram.id === ctx.from!.id)
         : undefined;
@@ -388,7 +392,11 @@ export class Project {
 
   }
 
-  private sanitizeMentionThreadHistory(threadHistory?: MentionThreadMessage[]): LLMThreadHistoryMessage[] | undefined {
+  private sanitizeMentionThreadHistory(
+    threadHistory?: MentionThreadMessage[],
+    botUserName?: string,
+    botTelegramId?: number
+  ): LLMThreadHistoryMessage[] | undefined {
     if (!threadHistory || threadHistory.length === 0) {
       return undefined;
     }
@@ -409,7 +417,7 @@ export class Project {
 
       return {
         msg_id: message.msg_id,
-        from_uuid: this.resolveTelegramUserUuid(message.from),
+        from_uuid: this.resolveTelegramUserUuid(message.from, botUserName, botTelegramId),
         text: sanitizedText,
         msg_timestamp: message.msg_timestamp,
         reply_to_id: message.reply_to_id
@@ -417,9 +425,17 @@ export class Project {
     });
   }
 
-  private resolveTelegramUserUuid(telegramId: number): string {
+  private resolveTelegramUserUuid(telegramId: number, botUserName?: string, botTelegramId?: number): string {
+    if (typeof botTelegramId === 'number' && telegramId === botTelegramId && botUserName) {
+      return botUserName;
+    }
+
     const user = this.projectData.users.find(projectUser => projectUser.telegram.id === telegramId);
-    return user?.uuid || 'unknown';
+    if (user?.uuid) {
+      return user.uuid;
+    }
+
+    return 'unknown';
   }
 
   private async handleConfigurationIntention(
