@@ -11,7 +11,7 @@ import { PlanningAgent } from '../agents/PlanningAgent';
 // import { PDDLExtractorAgent } from '../agents/PDDLExtractorAgent';
 import { GeneralLanguageAgent } from '../agents/GeneralLanguageAgent';
 import { LLMThreadHistoryMessage } from '../llm/LLM';
-import { TrelloTasks } from '../utils/TrelloTasks';
+import { ProblemInfo, Task, TrelloTasks } from '../utils/TrelloTasks';
 import { Message } from '@telegraf/types';
 import { ProblemSolver } from '../utils/ProblemSolver';
 import { SprintsAgent } from '../agents/SprintsAgent';
@@ -599,41 +599,6 @@ export class Project {
     });
   }
 
-  // NOTE: This block is intentionally kept commented to reactivate it in the future.
-  // private async handlePDDLIntention(
-  //   ctx: Context,
-  //   chatId: number,
-  //   messageId: number | undefined,
-  //   sanitizedText: string
-  // ): Promise<void> {
-  //   if (!this.languageAgent) {
-  //     await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
-  //     return;
-  //   }
-
-  //   const msg = await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
-  //   const trelloTasks = new TrelloTasks();
-  //   try {
-  //     await trelloTasks.initialize();
-  //     await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
-  //     const tasks = await trelloTasks.getTasks();
-  //     const projectMemberTrelloIds = new Set(
-  //       this.projectData.users
-  //         .map(user => user.trello?.id)
-  //         .filter((id): id is string => Boolean(id))
-  //     );
-  //     tasks.members = tasks.members.filter(member => projectMemberTrelloIds.has(member.trelloUsername));
-  //     await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, msg!.message_id);
-  //     const problem = PDDLProblemGenerator.generatePDDLProblem(tasks);
-  //     const plan = await PDDLProblemGenerator.solvePDDLProblem(problem, '../utils/full-domain.pddl');
-  //     await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
-  //     const sprintsCreated = await trelloTasks.applyPlan(tasks, plan);
-  //     await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg!.message_id);
-  //   } finally {
-  //     await trelloTasks.close();
-  //   }
-  // }
-
   private async solvePlanGreedy(
     ctx: Context,
     chatId: number,
@@ -655,8 +620,22 @@ export class Project {
     const trelloTasks = new TrelloTasks();
     try {
       await trelloTasks.initialize(configuredBoardName);
-      await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
+      await this.sayInChat("Firstly, I'll check that the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
       const tasks = await trelloTasks.getTasks();
+      const suitability = this.checkSuitabilityForPlanning(tasks);
+      if (suitability.withError.length > 0) {
+        await this.sayInChat(
+          "I've found some problems that must be fixed before I can generate a plan: \n" + suitability.withError.map(e => `- Task "${e.task}": ${e.error}`).join('\n') +
+          "\n\nPlease fix these issues in Trello and run the planification again.\nYou can answer this message to provide the fixings.",
+          sanitizedText, ctx, chatId, msg!.message_id);
+        return;
+      } else {
+        await this.sayInChat(`Great! I've found ${suitability.suitable.length} suitable tasks for planning, and ${suitability.completed.length} completed tasks that will be ignored. I'll proceed with the planification.`, sanitizedText, ctx, chatId, msg!.message_id);
+      }
+      // TODO: ask if the current assignments must be kept or ignored for the planning
+      if (suitability.existing_assignments) {
+        await this.sayInChat("I've found existing task assignments. Would you like to keep them or ignore them for the planning?", sanitizedText, ctx, chatId, msg!.message_id);
+      }
       tasks.tasks.forEach(task => task.assigned = null); // ignore current assignments for testing
       const projectMemberTrelloIds = new Set(
         this.projectData.users
@@ -680,13 +659,51 @@ export class Project {
       await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, msg!.message_id);
       tasks.maxPath = (this.projectData.daysPerSprint ?? 7) * (this.projectData.pointsPerDay ?? 8);
       const res = ProblemSolver.solveProblem(tasks);
-      await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
+      await this.sayInChat("The plan has been computed. I'm going to reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
       const sprintsCreated = await trelloTasks.applyGreedyPlan(res);
       await trelloTasks.cleanLists();
       await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg!.message_id);
     } finally {
       await trelloTasks.close();
     }
+  }
+
+  protected checkSuitabilityForPlanning(tasks: ProblemInfo): { suitable: Task[], completed: Task[], withError: { task: string, error: string }[], existing_assignments: boolean} {
+    const suitable: Task[] = [];
+    const completed: Task[] = [];
+    const withError: { task: string, error: string }[] = [];
+    let existingAssignments = false;
+    tasks.tasks.forEach(task => { 
+      // Completed tasks can be ignored
+      if (task.dueComplete) {
+        completed.push(task);
+        return;
+      }
+
+      let exclude = false;
+      // All tasks must have a suitable prefix
+      if (!task.name) {
+        withError.push({ task: task.fullName, error: 'Incorrect prefix' });
+        exclude = true;
+      }
+      // All tasks must have an estimate 
+      if (task.estimate <= 0) {
+        withError.push({ task: task.name ?? task.fullName, error: 'Missing or invalid estimate' });
+        exclude = true;
+      }
+      // All predecessors must exist in the list
+      for (const predecessor of task.predecessors) {
+        if (!tasks.tasks.find(t => t.name === predecessor)) {
+          withError.push({ task: task.name ?? task.fullName, error: `Predecessor ${predecessor} not found` });
+          exclude = true;
+        }
+      }
+      if (!exclude) {
+        existingAssignments ||= (task.assigned !== undefined);
+        suitable.push(task);
+      }
+    });
+    return { suitable, completed, withError, existing_assignments: existingAssignments };
   }
   
   private async sayInChat(message: string, sanitizedText: string, ctx: Context, chatId: number, edit_msgId?: number): Promise<Message.TextMessage | undefined> {

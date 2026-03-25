@@ -9,7 +9,8 @@ import { ProblemSolver, SolverSolution } from './ProblemSolver';
 
 export interface Task {
   trelloId: string;
-  name: string;
+  name: string | null;
+  fullName: string;
   start?: Date | null;
   due?: Date | null;
   dueComplete?: boolean;
@@ -330,11 +331,6 @@ export class TrelloTasks {
         // Extract [X-id] pattern from card name (e.g., "[ANA-1] Task description")
         const nameMatch = card.name.match(/^\[([A-Za-z]+-\d+)\]/);
         
-        // Only process cards with valid prefix format
-        if (!nameMatch) {
-          return null;
-        }
-        
         // Extract metadata from card description between // START-METADATA and // END-METADATA
         const metaData: { [key: string]: string } = {};
         if (card.desc) {
@@ -356,14 +352,15 @@ export class TrelloTasks {
 
         const t = {
           trelloId: card.id,
-          name: nameMatch[1],
+          name: nameMatch ? nameMatch[0].slice(1, -1) : null,
+          fullName: card.name,
           start: card.start ? new Date(card.start) : null,
           due: card.due ? new Date(card.due) : null,
           dueComplete: card.dueComplete || false,
           assigned: trelloMembers.find(m => m.id === card.idMembers?.[0])?.username || null,
           currentMemberIds: card.idMembers || [],
           predecessors: metaData['Predecessors'] ? metaData['Predecessors'].split(',').map(p => p.trim()) : [],
-          estimate: parseMetaInt(metaData['Estimated points'], 3),
+          estimate: parseMetaInt(metaData['Estimated points'], 0),
           completion: parseMetaInt(metaData['Completed points'], 0),
         };
         
