@@ -6,6 +6,9 @@ import { MentionThreadMessage, Project } from '../project/Project';
 import { MessageRecord, MsgHistory } from './MsgHistory';
 
 export class ChatBot {
+  private static readonly TELEGRAM_MAX_MESSAGE_LENGTH = 4096;
+  private static readonly TELEGRAM_SAFE_CHUNK_LENGTH = 3900;
+
   private bot: Telegraf;
   private botUsername: string | undefined;
   private readonly msgHistory: MsgHistory;
@@ -68,7 +71,46 @@ export class ChatBot {
       let botRepliedToCurrentMessage = false;
       const originalSendMessage = ctx.telegram.sendMessage.bind(ctx.telegram);
       ctx.telegram.sendMessage = async (...args) => {
-        const [targetChatId] = args;
+        const [targetChatId, textArg, extraArg] = args;
+
+        if (typeof textArg === 'string' && textArg.length > ChatBot.TELEGRAM_MAX_MESSAGE_LENGTH) {
+          const chunks = this.splitMessageForTelegram(textArg);
+
+          let firstResult: Awaited<ReturnType<typeof originalSendMessage>> | undefined;
+          let lastResult: Awaited<ReturnType<typeof originalSendMessage>> | undefined;
+
+          for (let i = 0; i < chunks.length; i++) {
+            const chunk = chunks[i];
+            const chunkExtra = this.buildChunkExtra(extraArg, i > 0);
+            const sent = await originalSendMessage(targetChatId as any, chunk, chunkExtra as any);
+
+            if (!firstResult) {
+              firstResult = sent;
+            }
+
+            lastResult = sent;
+          }
+
+          const result = firstResult ?? await originalSendMessage(...args);
+
+          if (targetChatId === chatId) {
+            botRepliedToCurrentMessage = true;
+
+            const replyToId = this.extractReplyToMessageIdFromSendMessageArgs(args, result);
+            this.ensureMessageExists(chatId, replyToId, currentMessageRecord, ctx);
+
+            if (firstResult) {
+              this.msgHistory.addMessage(this.toMessageRecord(firstResult, chatId, replyToId));
+            }
+
+            if (lastResult && firstResult && lastResult.message_id !== firstResult.message_id) {
+              this.msgHistory.addMessage(this.toMessageRecord(lastResult, chatId));
+            }
+          }
+
+          return result;
+        }
+
         const result = await originalSendMessage(...args);
 
         if (targetChatId === chatId) {
@@ -262,6 +304,55 @@ export class ChatBot {
 
     const fromMessage = sentMessage.reply_to_message?.message_id;
     return typeof fromMessage === 'number' ? fromMessage : null;
+  }
+
+  private splitMessageForTelegram(text: string): string[] {
+    const chunks: string[] = [];
+    let remaining = text;
+
+    while (remaining.length > ChatBot.TELEGRAM_MAX_MESSAGE_LENGTH) {
+      const splitIndex = this.findBestSplitIndex(remaining, ChatBot.TELEGRAM_SAFE_CHUNK_LENGTH);
+      chunks.push(remaining.slice(0, splitIndex));
+      remaining = remaining.slice(splitIndex);
+    }
+
+    if (remaining.length > 0) {
+      chunks.push(remaining);
+    }
+
+    return chunks.length > 0 ? chunks : [''];
+  }
+
+  private findBestSplitIndex(text: string, preferredLimit: number): number {
+    const hardLimit = Math.min(ChatBot.TELEGRAM_MAX_MESSAGE_LENGTH, text.length);
+    const initial = Math.min(preferredLimit, hardLimit);
+
+    const newlineIndex = text.lastIndexOf('\n', initial);
+    if (newlineIndex > 0) {
+      return newlineIndex + 1;
+    }
+
+    const spaceIndex = text.lastIndexOf(' ', initial);
+    if (spaceIndex > 0) {
+      return spaceIndex + 1;
+    }
+
+    return initial;
+  }
+
+  private buildChunkExtra(extraArg: unknown, isFollowUpChunk: boolean): unknown {
+    if (!extraArg || typeof extraArg !== 'object') {
+      return extraArg;
+    }
+
+    if (!isFollowUpChunk) {
+      return extraArg;
+    }
+
+    const base = { ...(extraArg as Record<string, unknown>) };
+    delete base.reply_parameters;
+    delete base.reply_to_message_id;
+    return base;
   }
 
   private getMessageFromHistory(chatId: number, msgId: number): MessageRecord | null {
