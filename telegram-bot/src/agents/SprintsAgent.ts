@@ -54,6 +54,8 @@ Expected structure:
   "phase": "config" | "planning" | "execution" | null,
   "daysPerSprint": number | null,
   "pointsPerDay": number | null,
+  "currentSprint": number | null,
+  "currentDayInSprint": number | null,
   "users": [
     {
       "uuid": string,

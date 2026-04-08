@@ -59,7 +59,9 @@ export class Project {
   private constructor(projectData: ProjectData) {
     this.projectData = {
       ...projectData,
-      phase: projectData.phase ?? 'config'
+      phase: projectData.phase ?? 'config',
+      currentSprint: projectData.currentSprint,
+      currentDayInSprint: projectData.currentDayInSprint
     };
 
     // Initialize Gemini LLM if API key is provided
@@ -716,20 +718,36 @@ export class Project {
     };
     this.greedyPlanningState = 'awaiting_confirmation';
 
-    await ctx.telegram.sendMessage(
-      chatId,
-      "I've found existing task assignments. Do you want to keep them for planning? (This confirmation expires in 5 minutes)",
-      {
-        ...(messageId ? { reply_parameters: { message_id: messageId } } : {}),
-        reply_markup: {
-          inline_keyboard: [[
-            { text: 'Yes', callback_data: `greedy_assignments:yes:${token}` },
-            { text: 'No', callback_data: `greedy_assignments:no:${token}` },
-            { text: 'Cancel', callback_data: `greedy_assignments:cancel:${token}` }
-          ]]
-        }
-      }
-    );
+    const confirmationMessage = "I've found existing task assignments. Do you want to keep them for planning? (This confirmation expires in 5 minutes)";
+    const replyMarkup = {
+      inline_keyboard: [[
+        { text: 'Yes', callback_data: `greedy_assignments:yes:${token}` },
+        { text: 'No', callback_data: `greedy_assignments:no:${token}` },
+        { text: 'Cancel', callback_data: `greedy_assignments:cancel:${token}` }
+      ]]
+    };
+
+    try {
+      await ctx.telegram.editMessageText(
+        chatId,
+        progressMessageId,
+        undefined,
+        confirmationMessage,
+        { reply_markup: replyMarkup }
+      );
+      return;
+    } catch (error) {
+      logger.debug('Could not edit progress message for assignment confirmation, falling back to a new message', {
+        error: error instanceof Error ? error.message : String(error),
+        chatId,
+        progressMessageId
+      });
+    }
+
+    await ctx.telegram.sendMessage(chatId, confirmationMessage, {
+      ...(messageId ? { reply_parameters: { message_id: messageId } } : {}),
+      reply_markup: replyMarkup
+    });
   }
 
   async onCallbackQuery(ctx: Context): Promise<void> {
@@ -870,6 +888,7 @@ export class Project {
   private cloneProblemInfo(problem: ProblemInfo): ProblemInfo {
     return {
       maxPath: problem.maxPath,
+      firstSprintMaxPath: problem.firstSprintMaxPath,
       members: problem.members.map(member => ({ ...member })),
       tasks: problem.tasks.map(task => ({
         ...task,
@@ -916,9 +935,13 @@ export class Project {
       });
     await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, progressMessageId);
     tasks.maxPath = (this.projectData.daysPerSprint ?? 7) * (this.projectData.pointsPerDay ?? 8);
+    if (this.projectData.currentDayInSprint && this.projectData.currentDayInSprint > 1) {
+      const remainingDays = (this.projectData.daysPerSprint ?? 7) - (this.projectData.currentDayInSprint - 1);
+      tasks.firstSprintMaxPath = remainingDays * (this.projectData.pointsPerDay ?? 8);
+    }
     const res = ProblemSolver.solveProblem(tasks);
     await this.sayInChat("The plan has been computed. I'm going to reflect it in the Trello board.", sanitizedText, ctx, chatId, progressMessageId);
-    const sprintsCreated = await trelloTasks.applyGreedyPlan(res);
+    const sprintsCreated = await trelloTasks.applyGreedyPlan(res, this.projectData.currentSprint ?? 1);
     await trelloTasks.cleanLists();
     await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, progressMessageId);
   }
@@ -998,6 +1021,9 @@ export class Project {
       case 'plan':
         await this.handlePlanning(ctx, this.projectData.id);
         break;
+      case 'current':
+        await this.handleCurrent(ctx, text);
+        break;
       default:
         logger.warn('Unknown command', { command, chatId: this.projectData.id });
     }
@@ -1013,7 +1039,69 @@ Available commands:
 /start - Start the bot
 /help - Show this help
 /plan - Generate a plan for the project
+/current sprint day - Set current sprint and current day in sprint
     `);
+  }
+
+  private parseCurrentCommand(text: string): { sprint: number; day: number } | null {
+    const tokens = text.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length !== 2) {
+      return null;
+    }
+
+    const sprint = this.parsePositiveIntegerToken(tokens[0]);
+    const day = this.parsePositiveIntegerToken(tokens[1]);
+
+    if (sprint === null || day === null) {
+      return null;
+    }
+
+    return { sprint, day };
+  }
+
+  private parsePositiveIntegerToken(token: string): number | null {
+    if (!/^\d+$/.test(token)) {
+      return null;
+    }
+
+    const parsed = Number.parseInt(token, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return null;
+    }
+
+    return parsed;
+  }
+
+  private async handleCurrent(ctx: Context, text: string): Promise<void> {
+    const parsed = this.parseCurrentCommand(text);
+    if (!parsed) {
+      await ctx.reply('Usage: /current sprint day (example: /current 3 5)');
+      return;
+    }
+
+    const { sprint, day } = parsed;
+    if (typeof this.projectData.daysPerSprint === 'number' && day > this.projectData.daysPerSprint) {
+      await ctx.reply(`Invalid day: ${day}. It must be <= daysPerSprint (${this.projectData.daysPerSprint}).`);
+      return;
+    }
+
+    const hasChanges = this.projectData.currentSprint !== sprint
+      || this.projectData.currentDayInSprint !== day;
+
+    this.projectData.currentSprint = sprint;
+    this.projectData.currentDayInSprint = day;
+
+    if (hasChanges) {
+      await this.save();
+      logger.info('Updated current sprint info', {
+        chatId: this.projectData.id,
+        currentSprint: sprint,
+        currentDayInSprint: day,
+        updatedBy: ctx.from?.id
+      });
+    }
+
+    await ctx.reply(`Current progress updated: sprint ${sprint}, day ${day}.`);
   }
 
   private async handlePlanning(ctx: Context, chatId: number,): Promise<void> {

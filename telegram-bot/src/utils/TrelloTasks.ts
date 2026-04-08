@@ -31,6 +31,7 @@ export interface ProblemInfo {
   tasks: Task[];
   members: Member[];
   maxPath?: number;
+  firstSprintMaxPath?: number;
 }
 
 /**
@@ -527,7 +528,7 @@ export class TrelloTasks {
     }
   }
 
-  async applyGreedyPlan(res: SolverSolution): Promise<number> {
+  async applyGreedyPlan(res: SolverSolution, firstSprint = 1): Promise<number> {
     if (!this.trelloMCP) {
       throw new Error('Trello MCP not initialized. Call initialize() first.');
     }
@@ -563,7 +564,7 @@ export class TrelloTasks {
       const orderedSprints = [...res.sprints].sort((a, b) => a.sprintNumber - b.sprintNumber);
 
       for (const sprint of orderedSprints) {
-        const listName = `Sprint ${sprint.sprintNumber}`;
+        const listName = `Sprint ${sprint.sprintNumber + firstSprint - 1}`;
         let currentList = allLists.find((l: any) => l.name === listName);
 
         if (!currentList) {
@@ -658,9 +659,9 @@ export class TrelloTasks {
     }
   }
 
-  async applyGreeedyPlan(res: SolverSolution): Promise<number> {
-    return this.applyGreedyPlan(res);
-  }
+  // async applyGreeedyPlan(res: SolverSolution): Promise<number> {
+  //   return this.applyGreedyPlan(res);
+  // }
 
   private async resolveBoardIdByName(boardName: string): Promise<string> {
     const boards = await this.callTrelloRest<Array<{ id: string; name: string }>>('members/me/boards', {

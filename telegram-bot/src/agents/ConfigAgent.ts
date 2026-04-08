@@ -66,6 +66,7 @@ You can update project configuration when requested by users:
 - Trello board for this project (trelloBoard, string)
 - Sprint capacity (daysPerSprint, pointsPerDay)
 - Sprint availability of each user (points/day per user)
+The fields currentSprint and currentDayInSprint are read-only in this agent. Never include updates for these fields.
 When a change is requested, include it in <configuration_updates> (see RESPONSE FORMAT below).
 
 ## PROJECT INFO INPUT FORMAT
@@ -81,6 +82,8 @@ The <project_info> JSON has this shape:
   "phase": "config" | "planning" | "execution" | null,
   "daysPerSprint": number | null,
   "pointsPerDay": number | null,
+  "currentSprint": number | null,
+  "currentDayInSprint": number | null,
   "users": [
     {
       "uuid": string,
@@ -315,6 +318,8 @@ export class ConfigAgent extends LLM {
       phase: projectData.phase || null,
       daysPerSprint: projectData.daysPerSprint ?? null,
       pointsPerDay: projectData.pointsPerDay ?? null,
+      currentSprint: projectData.currentSprint ?? null,
+      currentDayInSprint: projectData.currentDayInSprint ?? null,
       users: projectData.users.map(userDataToSafeLLMUserData)
     };
     let enhancedPrompt = `<project_info_format>\n${[

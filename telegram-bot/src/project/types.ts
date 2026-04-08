@@ -18,6 +18,8 @@ export interface ProjectData {
   trelloBoard?: string;
   daysPerSprint?: number;
   pointsPerDay?: number;
+  currentSprint?: number;
+  currentDayInSprint?: number;
   phase?: ProjectPhase;
   users: Array<ProjectUserData>;
 }
