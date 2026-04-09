@@ -33,7 +33,7 @@ interface PendingGreedyPlanConfirmation {
   requesterId?: number;
   expiresAt: number;
   preparedProblem: ProblemInfo;
-  progressMessageId: number;
+  progressMessage: Message.TextMessage;
 }
 
 type GreedyPlanningState = 'idle' | 'running' | 'awaiting_confirmation';
@@ -653,40 +653,40 @@ export class Project {
       return 'completed';
     }
 
-    const msg = await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
+    let msg = await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
     const trelloTasks = new TrelloTasks();
     try {
       await trelloTasks.initialize(configuredBoardName);
-      await this.sayInChat("Firstly, I'll check that the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
+      msg = await this.sayInChat("Firstly, I'll check that the tasks have the required structure.", sanitizedText, ctx, chatId, msg);
       const tasks = await trelloTasks.getTasks();
       const suitability = this.checkSuitabilityForPlanning(tasks);
       if (suitability.withError.length > 0) {
-        await this.sayInChat(
+        msg = await this.sayInChat(
           "I've found some problems that must be fixed before I can generate a plan: \n" + suitability.withError.map(e => `- Task "${e.task}": ${e.error}`).join('\n') +
           "\n\nPlease fix these issues in Trello and run the planification again.\nYou can answer this message to provide the fixings.",
-          sanitizedText, ctx, chatId, msg!.message_id);
+          sanitizedText, ctx, chatId, msg);
         return 'completed';
       } else {
-        await this.sayInChat(`Great! I've found ${suitability.suitable.length} suitable tasks for planning, and ${suitability.completed.length} completed tasks that will be ignored. I'll proceed with the planification.`, sanitizedText, ctx, chatId, msg!.message_id);
+        msg = await this.sayInChat(`Great! I've found ${suitability.suitable.length} suitable tasks for planning, and ${suitability.completed.length} completed tasks that will be ignored. I'll proceed with the planification.`, sanitizedText, ctx, chatId, msg);
       }
       if (suitability.existing_assignments && !assignmentDecision) {
-        await this.askExistingAssignmentsDecision(
+        msg = await this.askExistingAssignmentsDecision(
           ctx,
           chatId,
           messageId,
           sanitizedText,
           this.cloneProblemInfo(tasks),
-          msg!.message_id
+          msg!
         );
         return 'awaiting_confirmation';
       }
 
-      await this.continueGreedyPlanning(
+      msg = await this.continueGreedyPlanning(
         ctx,
         chatId,
         sanitizedText,
         tasks,
-        msg!.message_id,
+        msg!,
         assignmentDecision,
         trelloTasks
       );
@@ -702,8 +702,8 @@ export class Project {
     messageId: number | undefined,
     sanitizedText: string,
     preparedProblem: ProblemInfo,
-    progressMessageId: number
-  ): Promise<void> {
+    progressMessage: Message.TextMessage
+  ): Promise<Message.TextMessage> {
     const token = randomUUID();
     const expiresAt = Date.now() + Project.GREEDY_CONFIRMATION_TIMEOUT_MS;
     this.pendingGreedyPlanConfirmation = {
@@ -714,11 +714,11 @@ export class Project {
       requesterId: ctx.from?.id,
       expiresAt,
       preparedProblem,
-      progressMessageId
+      progressMessage
     };
     this.greedyPlanningState = 'awaiting_confirmation';
 
-    const confirmationMessage = "I've found existing task assignments. Do you want to keep them for planning? (This confirmation expires in 5 minutes)";
+    const confirmationMessage = progressMessage.text + "\n\n" + "I've found existing task assignments. Do you want to keep them for planning? (This confirmation expires in 5 minutes)";
     const replyMarkup = {
       inline_keyboard: [[
         { text: 'Yes', callback_data: `greedy_assignments:yes:${token}` },
@@ -728,26 +728,27 @@ export class Project {
     };
 
     try {
-      await ctx.telegram.editMessageText(
+      const ret = await ctx.telegram.editMessageText(
         chatId,
-        progressMessageId,
+        progressMessage.message_id,
         undefined,
         confirmationMessage,
         { reply_markup: replyMarkup }
       );
-      return;
+      return ret as Message.TextMessage;
     } catch (error) {
       logger.debug('Could not edit progress message for assignment confirmation, falling back to a new message', {
         error: error instanceof Error ? error.message : String(error),
         chatId,
-        progressMessageId
+        progressMessage
       });
     }
 
-    await ctx.telegram.sendMessage(chatId, confirmationMessage, {
+    const ret = await ctx.telegram.sendMessage(chatId, confirmationMessage, {
       ...(messageId ? { reply_parameters: { message_id: messageId } } : {}),
       reply_markup: replyMarkup
     });
+    return ret;
   }
 
   async onCallbackQuery(ctx: Context): Promise<void> {
@@ -845,7 +846,7 @@ export class Project {
 
     const decisionToApply = decision === 'yes' ? 'keep' : 'ignore';
     const preparedProblem = this.cloneProblemInfo(pending.preparedProblem);
-    const progressMessageId = pending.progressMessageId;
+    const progressMessage = pending.progressMessage;
     this.pendingGreedyPlanConfirmation = null;
     this.greedyPlanningState = 'running';
 
@@ -868,7 +869,7 @@ export class Project {
           pending.chatId,
           pending.sanitizedText,
           preparedProblem,
-          progressMessageId,
+          progressMessage,
           decisionToApply,
           trelloTasks
         );
@@ -903,15 +904,15 @@ export class Project {
     chatId: number,
     sanitizedText: string,
     tasks: ProblemInfo,
-    progressMessageId: number,
+    progressMessage: Message.TextMessage,
     assignmentDecision: 'keep' | 'ignore' | undefined,
     trelloTasks: TrelloTasks
-  ): Promise<void> {
+  ): Promise<Message.TextMessage> {
     if (assignmentDecision === 'ignore') {
       tasks.tasks.forEach(task => task.assigned = null);
-      await this.sayInChat("I'll ignore the existing assignments and generate a new plan from scratch.", sanitizedText, ctx, chatId, progressMessageId);
+      await this.sayInChat("I'll ignore the existing assignments and generate a new plan from scratch.", sanitizedText, ctx, chatId, progressMessage);
     } else if (assignmentDecision === 'keep') {
-      await this.sayInChat("Perfect, I'll keep existing assignments and complete the remaining planning.", sanitizedText, ctx, chatId, progressMessageId);
+      await this.sayInChat("Perfect, I'll keep existing assignments and complete the remaining planning.", sanitizedText, ctx, chatId, progressMessage);
     }
 
     const projectMemberTrelloIds = new Set(
@@ -933,17 +934,18 @@ export class Project {
           ? { ...member, capacity: configuredCapacity }
           : member;
       });
-    await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, progressMessageId);
+    let msg = await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, progressMessage);
     tasks.maxPath = (this.projectData.daysPerSprint ?? 7) * (this.projectData.pointsPerDay ?? 8);
     if (this.projectData.currentDayInSprint && this.projectData.currentDayInSprint > 1) {
       const remainingDays = (this.projectData.daysPerSprint ?? 7) - (this.projectData.currentDayInSprint - 1);
       tasks.firstSprintMaxPath = remainingDays * (this.projectData.pointsPerDay ?? 8);
     }
     const res = ProblemSolver.solveProblem(tasks);
-    await this.sayInChat("The plan has been computed. I'm going to reflect it in the Trello board.", sanitizedText, ctx, chatId, progressMessageId);
+    msg = await this.sayInChat("The plan has been computed. I'm going to reflect it in the Trello board.", sanitizedText, ctx, chatId, msg);
     const sprintsCreated = await trelloTasks.applyGreedyPlan(res, this.projectData.currentSprint ?? 1);
     await trelloTasks.cleanLists();
-    await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, progressMessageId);
+    msg = await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg);
+    return msg;
   }
 
   protected checkSuitabilityForPlanning(tasks: ProblemInfo): { suitable: Task[], completed: Task[], withError: { task: string, error: string }[], existing_assignments: boolean} {
@@ -984,15 +986,15 @@ export class Project {
     return { suitable, completed, withError, existing_assignments: existingAssignments };
   }
   
-  private async sayInChat(message: string, sanitizedText: string, ctx: Context, chatId: number, edit_msgId?: number): Promise<Message.TextMessage | undefined> {
+  private async sayInChat(message: string, sanitizedText: string, ctx: Context, chatId: number, edit_msg?: Message.TextMessage): Promise<Message.TextMessage> {
     const response = await this.languageAgent!.askMessage(
       message,
       sanitizedText
     );
 
-    if (edit_msgId) {
-      await ctx.telegram.editMessageText(chatId, edit_msgId, undefined, response.content);
-      return undefined;
+    if (edit_msg) {
+      const res = await ctx.telegram.editMessageText(chatId, edit_msg.message_id, undefined, edit_msg.text + '\n\n' + response.content);
+      return res as Message.TextMessage;
     }
 
     return await ctx.telegram.sendMessage(chatId, response.content);
