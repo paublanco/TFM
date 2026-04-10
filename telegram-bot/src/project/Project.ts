@@ -311,12 +311,17 @@ export class Project {
       const askerUser = ctx.from
         ? this.projectData.users.find(user => user.telegram.id === ctx.from!.id)
         : undefined;
+      const askerDisplayName = this.resolveAskerDisplayName(ctx);
       const intentionResponse = await this.intentionAgent.askIntention(
         sanitizedText,
         botUserName,
         askerUser?.uuid,
+        askerDisplayName,
         sanitizedThreadHistory
       );
+
+      const fallbackCourtesyMessage = `${askerDisplayName}, comenco a treballar en la teva peticio. Aixo pot trigar una estona en funcio de la complexitat, si us plau, tingues paciencia.`;
+      const courtesyMessage = intentionResponse.courtesyMessage?.trim() || fallbackCourtesyMessage;
 
       if (!intentionResponse.validIntention || intentionResponse.intention === 'OTHER') {
         const fallbackMessage = 'Sorry, I could not process your message.';
@@ -334,6 +339,7 @@ export class Project {
             messageId,
             sanitizedText,
             botUserName,
+            courtesyMessage,
             askerUser,
             sanitizedThreadHistory
           );
@@ -347,6 +353,7 @@ export class Project {
               messageId,
               sanitizedText,
               botUserName,
+              courtesyMessage,
               askerUser,
               sanitizedThreadHistory
             );
@@ -357,6 +364,7 @@ export class Project {
               messageId,
               sanitizedText,
               botUserName,
+              courtesyMessage,
               askerUser,
               sanitizedThreadHistory
             );
@@ -440,12 +448,61 @@ export class Project {
     return 'unknown';
   }
 
+  private resolveAskerDisplayName(ctx: Context): string {
+    const firstName = ctx.from?.first_name?.trim();
+    if (firstName) {
+      return firstName;
+    }
+
+    const userName = ctx.from?.username?.trim();
+    if (userName) {
+      return userName;
+    }
+
+    return 'there';
+  }
+
+  private async sendWorkingCourtesyMessage(
+    ctx: Context,
+    chatId: number,
+    messageId: number,
+    courtesyMessage: string
+  ): Promise<Message.TextMessage | null> {
+    try {
+      const sent = await ctx.telegram.sendMessage(chatId, `⏳ ${courtesyMessage}`, {
+        reply_parameters: { message_id: messageId }
+      });
+
+      return sent;
+    } catch (error) {
+      logger.debug('Failed to send working courtesy message', {
+        error: error instanceof Error ? error.message : String(error),
+        chatId,
+        messageId
+      });
+      return null;
+    }
+  }
+
+  private async deleteMessageSafe(ctx: Context, chatId: number, messageId: number): Promise<void> {
+    try {
+      await ctx.telegram.deleteMessage(chatId, messageId);
+    } catch (error) {
+      logger.debug('Failed to delete courtesy message', {
+        error: error instanceof Error ? error.message : String(error),
+        chatId,
+        messageId
+      });
+    }
+  }
+
   private async handleConfigurationIntention(
     ctx: Context,
     chatId: number,
     messageId: number,
     sanitizedText: string,
     botUserName: string,
+    courtesyMessage: string,
     askerUser?: ProjectUserData,
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
@@ -456,20 +513,24 @@ export class Project {
       return;
     }
 
-    const response = await this.configAgent.askProject(
-      sanitizedText,
-      this.projectData,
-      botUserName,
-      askerUser,
-      threadHistory
-    );
+    const workingMessage = await this.sendWorkingCourtesyMessage(ctx, chatId, messageId, courtesyMessage);
+    let response: Awaited<ReturnType<ConfigAgent['askProject']>>;
 
-    // Apply Trello updates if any
-    // TODO: Possible race conditions if multiple mentions trigger updates at the same time - consider queuing updates or using locks if this becomes an issue
-    let updatesApplied = false;
-    if (response.trelloUpdates && response.trelloUpdates.length > 0) {
+    try {
+      response = await this.configAgent.askProject(
+        sanitizedText,
+        this.projectData,
+        botUserName,
+        askerUser,
+        threadHistory
+      );
 
-      for (const update of response.trelloUpdates) {
+      // Apply Trello updates if any
+      // TODO: Possible race conditions if multiple mentions trigger updates at the same time - consider queuing updates or using locks if this becomes an issue
+      let updatesApplied = false;
+      if (response.trelloUpdates && response.trelloUpdates.length > 0) {
+
+        for (const update of response.trelloUpdates) {
         // Find user by UUID and update immutably in the projectData users array
         let userFound = false;
         for (let i = 0; i < this.projectData.users.length; i++) {
@@ -494,78 +555,83 @@ export class Project {
             chatId: this.projectData.id
           });
         }
+        }
+
       }
 
-    }
-
-    let statementUpdated = false;
-    if (response.statementUpdate !== undefined && response.statementUpdate !== this.projectData.statement) {
-      this.projectData.statement = response.statementUpdate;
-      statementUpdated = true;
-    }
-
-    let configurationUpdated = false;
-    if (response.configurationUpdates) {
-      const { trelloBoard, daysPerSprint, pointsPerDay, userSprintAvailability } = response.configurationUpdates;
-
-      if (trelloBoard !== undefined && trelloBoard !== this.projectData.trelloBoard) {
-        this.projectData.trelloBoard = trelloBoard;
-        configurationUpdated = true;
+      let statementUpdated = false;
+      if (response.statementUpdate !== undefined && response.statementUpdate !== this.projectData.statement) {
+        this.projectData.statement = response.statementUpdate;
+        statementUpdated = true;
       }
 
-      if (daysPerSprint !== undefined && daysPerSprint !== this.projectData.daysPerSprint) {
-        this.projectData.daysPerSprint = daysPerSprint;
-        configurationUpdated = true;
-      }
+      let configurationUpdated = false;
+      if (response.configurationUpdates) {
+        const { trelloBoard, daysPerSprint, pointsPerDay, userSprintAvailability } = response.configurationUpdates;
 
-      if (pointsPerDay !== undefined && pointsPerDay !== this.projectData.pointsPerDay) {
-        this.projectData.pointsPerDay = pointsPerDay;
-        configurationUpdated = true;
-      }
-
-      if (Array.isArray(userSprintAvailability) && userSprintAvailability.length > 0) {
-        const updatesByUuid = new Map<string, UserSprintAvailabilityUpdate>(
-          userSprintAvailability.map(update => [update.uuid, update])
-        );
-
-        for (let i = 0; i < this.projectData.users.length; i++) {
-          const userData = this.projectData.users[i];
-          const update = updatesByUuid.get(userData.uuid);
-          if (!update) {
-            continue;
-          }
-
-          const currentAvailability = userData.sprint_availability;
-          if (currentAvailability === update.availability) {
-            continue;
-          }
-
-          this.projectData.users[i] = {
-            ...userData,
-            sprint_availability: update.availability
-          };
+        if (trelloBoard !== undefined && trelloBoard !== this.projectData.trelloBoard) {
+          this.projectData.trelloBoard = trelloBoard;
           configurationUpdated = true;
-          updatesByUuid.delete(userData.uuid);
         }
 
-        for (const missingUuid of updatesByUuid.keys()) {
-          logger.warn('User not found for sprint availability update', {
-            uuid: missingUuid,
-            chatId: this.projectData.id
-          });
+        if (daysPerSprint !== undefined && daysPerSprint !== this.projectData.daysPerSprint) {
+          this.projectData.daysPerSprint = daysPerSprint;
+          configurationUpdated = true;
+        }
+
+        if (pointsPerDay !== undefined && pointsPerDay !== this.projectData.pointsPerDay) {
+          this.projectData.pointsPerDay = pointsPerDay;
+          configurationUpdated = true;
+        }
+
+        if (Array.isArray(userSprintAvailability) && userSprintAvailability.length > 0) {
+          const updatesByUuid = new Map<string, UserSprintAvailabilityUpdate>(
+            userSprintAvailability.map(update => [update.uuid, update])
+          );
+
+          for (let i = 0; i < this.projectData.users.length; i++) {
+            const userData = this.projectData.users[i];
+            const update = updatesByUuid.get(userData.uuid);
+            if (!update) {
+              continue;
+            }
+
+            const currentAvailability = userData.sprint_availability;
+            if (currentAvailability === update.availability) {
+              continue;
+            }
+
+            this.projectData.users[i] = {
+              ...userData,
+              sprint_availability: update.availability
+            };
+            configurationUpdated = true;
+            updatesByUuid.delete(userData.uuid);
+          }
+
+          for (const missingUuid of updatesByUuid.keys()) {
+            logger.warn('User not found for sprint availability update', {
+              uuid: missingUuid,
+              chatId: this.projectData.id
+            });
+          }
         }
       }
-    }
 
-    // Save changes if any updates were applied
-    if (updatesApplied || statementUpdated || configurationUpdated) {
-      await this.save();
-      logger.debug('Project saved after updates', {
-        chatId: this.projectData.id,
-        trelloUpdateCount: response.trelloUpdates.length,
-        statementUpdated,
-        configurationUpdated
-      });
+      // Save changes if any updates were applied
+      if (updatesApplied || statementUpdated || configurationUpdated) {
+        await this.save();
+        logger.debug('Project saved after updates', {
+          chatId: this.projectData.id,
+          trelloUpdateCount: response.trelloUpdates.length,
+          statementUpdated,
+          configurationUpdated
+        });
+      }
+    } finally {
+      if (workingMessage) {
+        await this.deleteMessageSafe(ctx, chatId, workingMessage.message_id);
+      }
     }
 
     // Send only the user message to Telegram
@@ -581,6 +647,7 @@ export class Project {
     messageId: number,
     sanitizedText: string,
     botUserName: string,
+    courtesyMessage: string,
     askerUser?: ProjectUserData,
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
@@ -591,13 +658,22 @@ export class Project {
       return;
     }
 
-    const response = await this.planningAgent.askPlanning(
-      sanitizedText,
-      this.projectData,
-      botUserName,
-      askerUser,
-      threadHistory
-    );
+    const workingMessage = await this.sendWorkingCourtesyMessage(ctx, chatId, messageId, courtesyMessage);
+    let response: Awaited<ReturnType<PlanningAgent['askPlanning']>>;
+
+    try {
+      response = await this.planningAgent.askPlanning(
+        sanitizedText,
+        this.projectData,
+        botUserName,
+        askerUser,
+        threadHistory
+      );
+    } finally {
+      if (workingMessage) {
+        await this.deleteMessageSafe(ctx, chatId, workingMessage.message_id);
+      }
+    }
 
     // Send the user message to Telegram
     await ctx.telegram.sendMessage(chatId, response.content, {
@@ -611,6 +687,7 @@ export class Project {
     messageId: number,
     sanitizedText: string,
     botUserName: string,
+    courtesyMessage: string,
     askerUser?: ProjectUserData,
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
@@ -621,13 +698,22 @@ export class Project {
       return;
     }
 
-    const response = await this.sprintsAgent.askPlanning(
-      sanitizedText,
-      this.projectData,
-      botUserName,
-      askerUser,
-      threadHistory
-    );
+    const workingMessage = await this.sendWorkingCourtesyMessage(ctx, chatId, messageId, courtesyMessage);
+    let response: Awaited<ReturnType<SprintsAgent['askPlanning']>>;
+
+    try {
+      response = await this.sprintsAgent.askPlanning(
+        sanitizedText,
+        this.projectData,
+        botUserName,
+        askerUser,
+        threadHistory
+      );
+    } finally {
+      if (workingMessage) {
+        await this.deleteMessageSafe(ctx, chatId, workingMessage.message_id);
+      }
+    }
 
     // Send the user message to Telegram
     await ctx.telegram.sendMessage(chatId, response.content, {
