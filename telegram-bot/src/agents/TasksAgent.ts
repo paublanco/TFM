@@ -9,10 +9,11 @@ import { ProjectData, ProjectUserData, userDataToSafeLLMUserData } from '../proj
 
 export class TasksAgent extends LLM {
   private trelloMCP: IMCPProvider | null = null;
+  private trelloInitialization: Promise<void>;
 
   constructor(_config: GeminiConfig, provider: LLMProvider, systemPrompt: string) {
     super({ systemPrompt }, provider);
-    this.initializeTrello();
+    this.trelloInitialization = this.initializeTrello();
   }
 
   /**
@@ -38,6 +39,8 @@ export class TasksAgent extends LLM {
     askerUser?: ProjectUserData,
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<ILLMResponse> {
+    await this.trelloInitialization;
+
     const fullPrompt = this.buildPrompt(prompt, projectData, botUserName, askerUser, threadHistory);
     logger.debug('Asking PlanningAgent with prompt', { fullPrompt });
 
@@ -101,6 +104,8 @@ export class TasksAgent extends LLM {
    * Close Trello MCP connection (call before shutting down the application)
    */
   async closeTrello(): Promise<void> {
+    await this.trelloInitialization;
+
     if (this.trelloMCP) {
       await this.trelloMCP.close();
       logger.info('Trello MCP connection closed');

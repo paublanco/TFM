@@ -24,12 +24,14 @@ export class GreedyProblemScheduler {
   private readonly priorityCache: Map<string, TaskPriorityInfo>;
 
   constructor(problem: ProblemInfo, options?: Partial<SchedulerOptions>) {
+    const resolvedMaxPath = options?.maxPath ?? problem.maxPath;
     this.tasks = [...problem.tasks];
     this.members = [...problem.members];
     this.options = {
       ...DEFAULT_SCHEDULER_OPTIONS,
       ...options,
-      maxPath: options?.maxPath ?? problem.maxPath,
+      maxPath: resolvedMaxPath,
+      firstSprintMaxPath: options?.firstSprintMaxPath ?? problem.firstSprintMaxPath ?? resolvedMaxPath,
     };
     this.analyzer = new TaskDependencyAnalyzer(this.tasks);
     this.priorityCache = new Map();
@@ -42,10 +44,11 @@ export class GreedyProblemScheduler {
     const remaining = new Set<string>();
 
     for (const task of this.tasks) {
+      const taskName = this.requireTaskName(task);
       if (task.dueComplete) {
-        completed.add(task.name);
+        completed.add(taskName);
       } else {
-        remaining.add(task.name);
+        remaining.add(taskName);
       }
     }
 
@@ -83,6 +86,7 @@ export class GreedyProblemScheduler {
     alreadyCompleted: Set<string>,
     remaining: Set<string>
   ): SprintPlan {
+    const sprintMaxPath = this.getSprintMaxPath(sprintNumber);
     const sprintCompleted = new Set<string>();
     const memberLoad: Record<string, number> = {};
 
@@ -97,28 +101,30 @@ export class GreedyProblemScheduler {
       const completedForReadiness = new Set<string>([...alreadyCompleted, ...sprintCompleted]);
       const readyTasks = this.analyzer
         .getReadyTasks(completedForReadiness, remaining)
-        .filter((task) => !sprintCompleted.has(task.name));
+        .filter((task) => !sprintCompleted.has(this.requireTaskName(task)));
 
       const candidate = this.chooseBestCandidate(
         readyTasks,
         memberLoad,
         alreadyCompleted,
-        sprintPathCostByTask
+        sprintPathCostByTask,
+        sprintMaxPath
       );
       if (!candidate) {
         break;
       }
 
+      const candidateTaskName = this.requireTaskName(candidate.task);
       assignments.push({
-        taskName: candidate.task.name,
+        taskName: candidateTaskName,
         memberUsername: candidate.member.trelloUsername,
         cost: candidate.task.estimate,
         lockedToMember: this.getLockedMemberUsername(candidate.task) !== null,
       });
 
       memberLoad[candidate.member.trelloUsername] += candidate.task.estimate;
-      sprintCompleted.add(candidate.task.name);
-      sprintPathCostByTask.set(candidate.task.name, candidate.sprintPathCost);
+      sprintCompleted.add(candidateTaskName);
+      sprintPathCostByTask.set(candidateTaskName, candidate.sprintPathCost);
     }
 
     const totalCost = assignments.reduce((sum, assignment) => sum + assignment.cost, 0);
@@ -135,7 +141,8 @@ export class GreedyProblemScheduler {
     readyTasks: Task[],
     memberLoad: Record<string, number>,
     alreadyCompleted: Set<string>,
-    sprintPathCostByTask: Map<string, number>
+    sprintPathCostByTask: Map<string, number>,
+    sprintMaxPath: number | undefined
   ): Candidate | null {
     let best: Candidate | null = null;
 
@@ -147,14 +154,14 @@ export class GreedyProblemScheduler {
         : this.members;
 
       for (const member of candidateMembers) {
-        const capacityLimit = this.getMemberEffectiveSprintLimit(member);
+        const capacityLimit = this.getMemberEffectiveSprintLimit(member, sprintMaxPath);
         const used = memberLoad[member.trelloUsername] ?? 0;
         if (used + task.estimate > capacityLimit) {
           continue;
         }
 
         const sprintPathCost = this.computeSprintPathCost(task, alreadyCompleted, sprintPathCostByTask);
-        if (this.options.maxPath !== undefined && sprintPathCost > this.options.maxPath) {
+        if (sprintMaxPath !== undefined && sprintPathCost > sprintMaxPath) {
           continue;
         }
 
@@ -177,7 +184,7 @@ export class GreedyProblemScheduler {
     capacityLimit: number,
     isLockedTask: boolean
   ): number {
-    const priority = this.getTaskPriority(task.name);
+    const priority = this.getTaskPriority(this.requireTaskName(task));
     const remainingAfter = capacityLimit - (usedCapacity + task.estimate);
     const fitScore = capacityLimit === 0 ? 0 : 1 - remainingAfter / capacityLimit;
 
@@ -205,7 +212,16 @@ export class GreedyProblemScheduler {
       return a.task.estimate - b.task.estimate;
     }
 
-    return b.task.name.localeCompare(a.task.name);
+    const bTaskName = this.requireTaskName(b.task);
+    const aTaskName = this.requireTaskName(a.task);
+    return bTaskName.localeCompare(aTaskName);
+  }
+
+  private requireTaskName(task: Task): string {
+    if (!task.name) {
+      throw new Error(`Task has no valid name: ${task.fullName}`);
+    }
+    return task.name;
   }
 
   private getTaskPriority(taskName: string): TaskPriorityInfo {
@@ -228,12 +244,21 @@ export class GreedyProblemScheduler {
     return username.length === 0 ? null : username;
   }
 
-  private getMemberEffectiveSprintLimit(member: Member): number {
-    const maxPath = this.options.maxPath;
+  private getMemberEffectiveSprintLimit(member: Member, maxPath: number | undefined): number {
     if (maxPath === undefined) {
       return member.capacity;
     }
     return Math.min(member.capacity, maxPath);
+  }
+
+  private getSprintMaxPath(sprintNumber: number): number | undefined {
+    return sprintNumber === 1 ? this.options.firstSprintMaxPath : this.options.maxPath;
+  }
+
+  private getMaxMemberLimitAcrossSprints(member: Member): number {
+    const firstSprintLimit = this.getMemberEffectiveSprintLimit(member, this.options.firstSprintMaxPath);
+    const regularSprintLimit = this.getMemberEffectiveSprintLimit(member, this.options.maxPath);
+    return Math.max(firstSprintLimit, regularSprintLimit);
   }
 
   private computeSprintPathCost(
@@ -275,6 +300,11 @@ export class GreedyProblemScheduler {
       throw new Error(`Invalid maxPath value: ${maxPath}`);
     }
 
+    const firstSprintMaxPath = this.options.firstSprintMaxPath;
+    if (firstSprintMaxPath !== undefined && firstSprintMaxPath <= 0) {
+      throw new Error(`Invalid firstSprintMaxPath value: ${firstSprintMaxPath}`);
+    }
+
     for (const task of this.tasks) {
       if (task.estimate <= 0) {
         throw new Error(`Task ${task.name} has non-positive estimate (${task.estimate})`);
@@ -289,17 +319,17 @@ export class GreedyProblemScheduler {
           );
         }
 
-        const limit = this.getMemberEffectiveSprintLimit(member);
+        const limit = this.getMaxMemberLimitAcrossSprints(member);
         if (task.estimate > limit) {
           throw new Error(
-            `Task ${task.name} (estimate=${task.estimate}) cannot be assigned to locked member ${lockedMemberUsername} (limit=${limit})`
+            `Task ${task.name} (estimate=${task.estimate}) cannot be assigned to locked member ${lockedMemberUsername} (max available sprint limit=${limit})`
           );
         }
         continue;
       }
 
       const anyMemberCanHandleTask = this.members.some(
-        (member) => task.estimate <= this.getMemberEffectiveSprintLimit(member)
+        (member) => task.estimate <= this.getMaxMemberLimitAcrossSprints(member)
       );
 
       if (!anyMemberCanHandleTask) {

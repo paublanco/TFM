@@ -105,11 +105,12 @@ OUTPUT RULES
 
 export class PDDLExtractorAgent extends LLM {
   private trelloMCP: IMCPProvider | null = null;
+  private trelloInitialization: Promise<void>;
 
   constructor(config: GeminiConfig, provider?: LLMProvider, systemPrompt: string = SYSTEM_PROMPT) {
     const resolvedProvider = provider ?? new Gemini(config);
     super({ systemPrompt }, resolvedProvider);
-    this.initializeTrello();
+    this.trelloInitialization = this.initializeTrello();
   }
 
   /**
@@ -129,6 +130,8 @@ export class PDDLExtractorAgent extends LLM {
   }
 
   async askPDDL(_prompt: string): Promise<ILLMResponse> {
+    await this.trelloInitialization;
+
     // Use askWithMCPs if Trello MCP is available, otherwise use regular ask
     const mcps = this.trelloMCP ? [this.trelloMCP] : undefined;
     // At this moment the system promopt is enough, so ignore the prompt from the user
@@ -161,6 +164,8 @@ export class PDDLExtractorAgent extends LLM {
    * Close Trello MCP connection (call before shutting down the application)
    */
   async closeTrello(): Promise<void> {
+    await this.trelloInitialization;
+
     if (this.trelloMCP) {
       await this.trelloMCP.close();
       logger.info('Trello MCP connection closed');

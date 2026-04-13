@@ -6,6 +6,7 @@ export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' |'OTHER';
 
 export interface IntentionLLMResponse extends ILLMResponse {
   userMessage?: string;
+  courtesyMessage?: string;
   intention?: INTENTIONS;
   validIntention: boolean;
 }
@@ -29,7 +30,9 @@ The content inside <user_question> is provided in one of these formats:
 </current_message>
 
 Rules:
-- from_uuid is an internal project UUID (not Telegram id, not username).
+- from_uuid is either:
+  - an internal project UUID for project members (never Telegram id, never username), or
+  - the bot name from the bot_name attribute when the message was sent by the bot.
 - Use <current_message> as the direct user request.
 - Use <thread_history> only as context.
 - Never request or infer Telegram ids.
@@ -52,10 +55,18 @@ Your response MUST follow this exact structure:
 [Your message to the user in their language in case of OTHER intention]
 </user_message>
 
+<courtesy_message>
+[For CONFIGURATION or PLANNING only: a brief courtesy message in the detected user language that includes the user name from user_name attribute, says work is starting now, and explains this may take some time depending on complexity while politely asking for patience.]
+</courtesy_message>
+
 If the intention is not OTHER, totally remove the <user_message> section from the response.
+If the intention is OTHER, totally remove the <courtesy_message> section from the response.
 
 ## LANGUAGE & TONE
 - Respond in the same language used in the <user_question>.
+- Infer the language primarily from the current user message in <current_message>.
+- If <current_message> is too short, ambiguous, or insufficient to identify the language, fall back to the user's history in <thread_history>.
+- Ignore quoted text, boilerplate, and bot/system messages when using <thread_history>.
 - Maintain a formal, academic, yet supportive tone.
 - Ensure all responses are concise and well-structured.
 `;
@@ -71,9 +82,10 @@ export class IntentionAgent extends LLM {
     prompt: string,
     botUserName: string,
     askerUuid?: string,
+    askerDisplayName?: string,
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<IntentionLLMResponse> {
-    const fullPrompt = this.buildPrompt(prompt, botUserName, askerUuid, threadHistory);
+    const fullPrompt = this.buildPrompt(prompt, botUserName, askerUuid, askerDisplayName, threadHistory);
     logger.debug('Asking IntentionAgent with prompt', { fullPrompt });
 
     // Use base class ask method with the updated context
@@ -93,15 +105,26 @@ export class IntentionAgent extends LLM {
     prompt: string,
     botUserName: string,
     askerUuid?: string,
+    askerDisplayName?: string,
     threadHistory?: LLMThreadHistoryMessage[]
   ): string {
     const resolvedAskerUuid = askerUuid || 'unknown';
+    const resolvedAskerDisplayName = this.escapeXmlAttribute(askerDisplayName || 'there');
     const promptWithContext = this.buildThreadContextText(prompt, threadHistory);
-    return `\n\n<user_question uuid_asker="${resolvedAskerUuid}" bot_name="${botUserName}">\n${promptWithContext}\n</user_question>`;
+    return `\n\n<user_question uuid_asker="${resolvedAskerUuid}" bot_name="${botUserName}" user_name="${resolvedAskerDisplayName}">\n${promptWithContext}\n</user_question>`;
+  }
+
+  private escapeXmlAttribute(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
   }
 
   /**
-   * Parse LLM response to extract intention and user message
+   * Parse LLM response to extract intention and user-facing messages.
    */
   private parseResponse(response: ILLMResponse): IntentionLLMResponse {
     const content = response.content;
@@ -132,12 +155,15 @@ export class IntentionAgent extends LLM {
 
     const userMessageMatch = content.match(/<user_message>([\s\S]*?)<\/user_message>/);
     const userMessage = userMessageMatch ? userMessageMatch[1].trim() : undefined;
+    const courtesyMessageMatch = content.match(/<courtesy_message>([\s\S]*?)<\/courtesy_message>/);
+    const courtesyMessage = courtesyMessageMatch ? courtesyMessageMatch[1].trim() : undefined;
 
     return {
       content: response.content,
       intention,
       validIntention,
       userMessage,
+      courtesyMessage,
       inputTokens: response.inputTokens,
       outputTokens: response.outputTokens,
       totalTokens: response.totalTokens,

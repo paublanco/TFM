@@ -11,7 +11,7 @@ import { PlanningAgent } from '../agents/PlanningAgent';
 // import { PDDLExtractorAgent } from '../agents/PDDLExtractorAgent';
 import { GeneralLanguageAgent } from '../agents/GeneralLanguageAgent';
 import { LLMThreadHistoryMessage } from '../llm/LLM';
-import { TrelloTasks } from '../utils/TrelloTasks';
+import { ProblemInfo, Task, TrelloTasks } from '../utils/TrelloTasks';
 import { Message } from '@telegraf/types';
 import { ProblemSolver } from '../utils/ProblemSolver';
 import { SprintsAgent } from '../agents/SprintsAgent';
@@ -25,7 +25,23 @@ export interface MentionThreadMessage {
   reply_to_id: number | null;
 }
 
+interface PendingGreedyPlanConfirmation {
+  token: string;
+  chatId: number;
+  messageId?: number;
+  sanitizedText: string;
+  requesterId?: number;
+  expiresAt: number;
+  preparedProblem: ProblemInfo;
+  progressMessage: Message.TextMessage;
+}
+
+type GreedyPlanningState = 'idle' | 'running' | 'awaiting_confirmation';
+type GreedySolveResult = 'completed' | 'awaiting_confirmation';
+
 export class Project {
+  private static readonly GREEDY_CONFIRMATION_TIMEOUT_MS = 5 * 60 * 1000;
+
   // Global configuration: project instances indexed by project id
   private static projectsById = new Map<number, Project>();
 
@@ -37,11 +53,15 @@ export class Project {
   private sprintsAgent: SprintsAgent | null = null;
   // private pddlAgent: PDDLExtractorAgent | null = null;
   private languageAgent: GeneralLanguageAgent | null = null;
+  private pendingGreedyPlanConfirmation: PendingGreedyPlanConfirmation | null = null;
+  private greedyPlanningState: GreedyPlanningState = 'idle';
 
   private constructor(projectData: ProjectData) {
     this.projectData = {
       ...projectData,
-      phase: projectData.phase ?? 'config'
+      phase: projectData.phase ?? 'config',
+      currentSprint: projectData.currentSprint,
+      currentDayInSprint: projectData.currentDayInSprint
     };
 
     // Initialize Gemini LLM if API key is provided
@@ -283,16 +303,25 @@ export class Project {
       }
 
       const sanitizedText = validationResult.sanitizedText || text;
-      const sanitizedThreadHistory = this.sanitizeMentionThreadHistory(threadHistory);
+      const sanitizedThreadHistory = this.sanitizeMentionThreadHistory(
+        threadHistory,
+        botUserName,
+        ctx.botInfo?.id
+      );
       const askerUser = ctx.from
         ? this.projectData.users.find(user => user.telegram.id === ctx.from!.id)
         : undefined;
+      const askerDisplayName = this.resolveAskerDisplayName(ctx);
       const intentionResponse = await this.intentionAgent.askIntention(
         sanitizedText,
         botUserName,
         askerUser?.uuid,
+        askerDisplayName,
         sanitizedThreadHistory
       );
+
+      const fallbackCourtesyMessage = `${askerDisplayName}, comenco a treballar en la teva peticio. Aixo pot trigar una estona en funcio de la complexitat, si us plau, tingues paciencia.`;
+      const courtesyMessage = intentionResponse.courtesyMessage?.trim() || fallbackCourtesyMessage;
 
       if (!intentionResponse.validIntention || intentionResponse.intention === 'OTHER') {
         const fallbackMessage = 'Sorry, I could not process your message.';
@@ -310,6 +339,7 @@ export class Project {
             messageId,
             sanitizedText,
             botUserName,
+            courtesyMessage,
             askerUser,
             sanitizedThreadHistory
           );
@@ -323,6 +353,7 @@ export class Project {
               messageId,
               sanitizedText,
               botUserName,
+              courtesyMessage,
               askerUser,
               sanitizedThreadHistory
             );
@@ -333,6 +364,7 @@ export class Project {
               messageId,
               sanitizedText,
               botUserName,
+              courtesyMessage,
               askerUser,
               sanitizedThreadHistory
             );
@@ -370,7 +402,11 @@ export class Project {
 
   }
 
-  private sanitizeMentionThreadHistory(threadHistory?: MentionThreadMessage[]): LLMThreadHistoryMessage[] | undefined {
+  private sanitizeMentionThreadHistory(
+    threadHistory?: MentionThreadMessage[],
+    botUserName?: string,
+    botTelegramId?: number
+  ): LLMThreadHistoryMessage[] | undefined {
     if (!threadHistory || threadHistory.length === 0) {
       return undefined;
     }
@@ -391,7 +427,7 @@ export class Project {
 
       return {
         msg_id: message.msg_id,
-        from_uuid: this.resolveTelegramUserUuid(message.from),
+        from_uuid: this.resolveTelegramUserUuid(message.from, botUserName, botTelegramId),
         text: sanitizedText,
         msg_timestamp: message.msg_timestamp,
         reply_to_id: message.reply_to_id
@@ -399,9 +435,65 @@ export class Project {
     });
   }
 
-  private resolveTelegramUserUuid(telegramId: number): string {
+  private resolveTelegramUserUuid(telegramId: number, botUserName?: string, botTelegramId?: number): string {
+    if (typeof botTelegramId === 'number' && telegramId === botTelegramId && botUserName) {
+      return botUserName;
+    }
+
     const user = this.projectData.users.find(projectUser => projectUser.telegram.id === telegramId);
-    return user?.uuid || 'unknown';
+    if (user?.uuid) {
+      return user.uuid;
+    }
+
+    return 'unknown';
+  }
+
+  private resolveAskerDisplayName(ctx: Context): string {
+    const firstName = ctx.from?.first_name?.trim();
+    if (firstName) {
+      return firstName;
+    }
+
+    const userName = ctx.from?.username?.trim();
+    if (userName) {
+      return userName;
+    }
+
+    return 'there';
+  }
+
+  private async sendWorkingCourtesyMessage(
+    ctx: Context,
+    chatId: number,
+    messageId: number,
+    courtesyMessage: string
+  ): Promise<Message.TextMessage | null> {
+    try {
+      const sent = await ctx.telegram.sendMessage(chatId, `⏳ ${courtesyMessage}`, {
+        reply_parameters: { message_id: messageId }
+      });
+
+      return sent;
+    } catch (error) {
+      logger.debug('Failed to send working courtesy message', {
+        error: error instanceof Error ? error.message : String(error),
+        chatId,
+        messageId
+      });
+      return null;
+    }
+  }
+
+  private async deleteMessageSafe(ctx: Context, chatId: number, messageId: number): Promise<void> {
+    try {
+      await ctx.telegram.deleteMessage(chatId, messageId);
+    } catch (error) {
+      logger.debug('Failed to delete courtesy message', {
+        error: error instanceof Error ? error.message : String(error),
+        chatId,
+        messageId
+      });
+    }
   }
 
   private async handleConfigurationIntention(
@@ -410,6 +502,7 @@ export class Project {
     messageId: number,
     sanitizedText: string,
     botUserName: string,
+    courtesyMessage: string,
     askerUser?: ProjectUserData,
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
@@ -420,20 +513,24 @@ export class Project {
       return;
     }
 
-    const response = await this.configAgent.askProject(
-      sanitizedText,
-      this.projectData,
-      botUserName,
-      askerUser,
-      threadHistory
-    );
+    const workingMessage = await this.sendWorkingCourtesyMessage(ctx, chatId, messageId, courtesyMessage);
+    let response: Awaited<ReturnType<ConfigAgent['askProject']>>;
 
-    // Apply Trello updates if any
-    // TODO: Possible race conditions if multiple mentions trigger updates at the same time - consider queuing updates or using locks if this becomes an issue
-    let updatesApplied = false;
-    if (response.trelloUpdates && response.trelloUpdates.length > 0) {
+    try {
+      response = await this.configAgent.askProject(
+        sanitizedText,
+        this.projectData,
+        botUserName,
+        askerUser,
+        threadHistory
+      );
 
-      for (const update of response.trelloUpdates) {
+      // Apply Trello updates if any
+      // TODO: Possible race conditions if multiple mentions trigger updates at the same time - consider queuing updates or using locks if this becomes an issue
+      let updatesApplied = false;
+      if (response.trelloUpdates && response.trelloUpdates.length > 0) {
+
+        for (const update of response.trelloUpdates) {
         // Find user by UUID and update immutably in the projectData users array
         let userFound = false;
         for (let i = 0; i < this.projectData.users.length; i++) {
@@ -458,78 +555,83 @@ export class Project {
             chatId: this.projectData.id
           });
         }
+        }
+
       }
 
-    }
-
-    let statementUpdated = false;
-    if (response.statementUpdate !== undefined && response.statementUpdate !== this.projectData.statement) {
-      this.projectData.statement = response.statementUpdate;
-      statementUpdated = true;
-    }
-
-    let configurationUpdated = false;
-    if (response.configurationUpdates) {
-      const { trelloBoard, daysPerSprint, pointsPerDay, userSprintAvailability } = response.configurationUpdates;
-
-      if (trelloBoard !== undefined && trelloBoard !== this.projectData.trelloBoard) {
-        this.projectData.trelloBoard = trelloBoard;
-        configurationUpdated = true;
+      let statementUpdated = false;
+      if (response.statementUpdate !== undefined && response.statementUpdate !== this.projectData.statement) {
+        this.projectData.statement = response.statementUpdate;
+        statementUpdated = true;
       }
 
-      if (daysPerSprint !== undefined && daysPerSprint !== this.projectData.daysPerSprint) {
-        this.projectData.daysPerSprint = daysPerSprint;
-        configurationUpdated = true;
-      }
+      let configurationUpdated = false;
+      if (response.configurationUpdates) {
+        const { trelloBoard, daysPerSprint, pointsPerDay, userSprintAvailability } = response.configurationUpdates;
 
-      if (pointsPerDay !== undefined && pointsPerDay !== this.projectData.pointsPerDay) {
-        this.projectData.pointsPerDay = pointsPerDay;
-        configurationUpdated = true;
-      }
-
-      if (Array.isArray(userSprintAvailability) && userSprintAvailability.length > 0) {
-        const updatesByUuid = new Map<string, UserSprintAvailabilityUpdate>(
-          userSprintAvailability.map(update => [update.uuid, update])
-        );
-
-        for (let i = 0; i < this.projectData.users.length; i++) {
-          const userData = this.projectData.users[i];
-          const update = updatesByUuid.get(userData.uuid);
-          if (!update) {
-            continue;
-          }
-
-          const currentAvailability = userData.sprint_availability;
-          if (currentAvailability === update.availability) {
-            continue;
-          }
-
-          this.projectData.users[i] = {
-            ...userData,
-            sprint_availability: update.availability
-          };
+        if (trelloBoard !== undefined && trelloBoard !== this.projectData.trelloBoard) {
+          this.projectData.trelloBoard = trelloBoard;
           configurationUpdated = true;
-          updatesByUuid.delete(userData.uuid);
         }
 
-        for (const missingUuid of updatesByUuid.keys()) {
-          logger.warn('User not found for sprint availability update', {
-            uuid: missingUuid,
-            chatId: this.projectData.id
-          });
+        if (daysPerSprint !== undefined && daysPerSprint !== this.projectData.daysPerSprint) {
+          this.projectData.daysPerSprint = daysPerSprint;
+          configurationUpdated = true;
+        }
+
+        if (pointsPerDay !== undefined && pointsPerDay !== this.projectData.pointsPerDay) {
+          this.projectData.pointsPerDay = pointsPerDay;
+          configurationUpdated = true;
+        }
+
+        if (Array.isArray(userSprintAvailability) && userSprintAvailability.length > 0) {
+          const updatesByUuid = new Map<string, UserSprintAvailabilityUpdate>(
+            userSprintAvailability.map(update => [update.uuid, update])
+          );
+
+          for (let i = 0; i < this.projectData.users.length; i++) {
+            const userData = this.projectData.users[i];
+            const update = updatesByUuid.get(userData.uuid);
+            if (!update) {
+              continue;
+            }
+
+            const currentAvailability = userData.sprint_availability;
+            if (currentAvailability === update.availability) {
+              continue;
+            }
+
+            this.projectData.users[i] = {
+              ...userData,
+              sprint_availability: update.availability
+            };
+            configurationUpdated = true;
+            updatesByUuid.delete(userData.uuid);
+          }
+
+          for (const missingUuid of updatesByUuid.keys()) {
+            logger.warn('User not found for sprint availability update', {
+              uuid: missingUuid,
+              chatId: this.projectData.id
+            });
+          }
         }
       }
-    }
 
-    // Save changes if any updates were applied
-    if (updatesApplied || statementUpdated || configurationUpdated) {
-      await this.save();
-      logger.debug('Project saved after updates', {
-        chatId: this.projectData.id,
-        trelloUpdateCount: response.trelloUpdates.length,
-        statementUpdated,
-        configurationUpdated
-      });
+      // Save changes if any updates were applied
+      if (updatesApplied || statementUpdated || configurationUpdated) {
+        await this.save();
+        logger.debug('Project saved after updates', {
+          chatId: this.projectData.id,
+          trelloUpdateCount: response.trelloUpdates.length,
+          statementUpdated,
+          configurationUpdated
+        });
+      }
+    } finally {
+      if (workingMessage) {
+        await this.deleteMessageSafe(ctx, chatId, workingMessage.message_id);
+      }
     }
 
     // Send only the user message to Telegram
@@ -545,6 +647,7 @@ export class Project {
     messageId: number,
     sanitizedText: string,
     botUserName: string,
+    courtesyMessage: string,
     askerUser?: ProjectUserData,
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
@@ -555,13 +658,22 @@ export class Project {
       return;
     }
 
-    const response = await this.planningAgent.askPlanning(
-      sanitizedText,
-      this.projectData,
-      botUserName,
-      askerUser,
-      threadHistory
-    );
+    const workingMessage = await this.sendWorkingCourtesyMessage(ctx, chatId, messageId, courtesyMessage);
+    let response: Awaited<ReturnType<PlanningAgent['askPlanning']>>;
+
+    try {
+      response = await this.planningAgent.askPlanning(
+        sanitizedText,
+        this.projectData,
+        botUserName,
+        askerUser,
+        threadHistory
+      );
+    } finally {
+      if (workingMessage) {
+        await this.deleteMessageSafe(ctx, chatId, workingMessage.message_id);
+      }
+    }
 
     // Send the user message to Telegram
     await ctx.telegram.sendMessage(chatId, response.content, {
@@ -575,6 +687,7 @@ export class Project {
     messageId: number,
     sanitizedText: string,
     botUserName: string,
+    courtesyMessage: string,
     askerUser?: ProjectUserData,
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
@@ -585,13 +698,22 @@ export class Project {
       return;
     }
 
-    const response = await this.sprintsAgent.askPlanning(
-      sanitizedText,
-      this.projectData,
-      botUserName,
-      askerUser,
-      threadHistory
-    );
+    const workingMessage = await this.sendWorkingCourtesyMessage(ctx, chatId, messageId, courtesyMessage);
+    let response: Awaited<ReturnType<SprintsAgent['askPlanning']>>;
+
+    try {
+      response = await this.sprintsAgent.askPlanning(
+        sanitizedText,
+        this.projectData,
+        botUserName,
+        askerUser,
+        threadHistory
+      );
+    } finally {
+      if (workingMessage) {
+        await this.deleteMessageSafe(ctx, chatId, workingMessage.message_id);
+      }
+    }
 
     // Send the user message to Telegram
     await ctx.telegram.sendMessage(chatId, response.content, {
@@ -599,105 +721,382 @@ export class Project {
     });
   }
 
-  // NOTE: This block is intentionally kept commented to reactivate it in the future.
-  // private async handlePDDLIntention(
-  //   ctx: Context,
-  //   chatId: number,
-  //   messageId: number | undefined,
-  //   sanitizedText: string
-  // ): Promise<void> {
-  //   if (!this.languageAgent) {
-  //     await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
-  //     return;
-  //   }
-
-  //   const msg = await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
-  //   const trelloTasks = new TrelloTasks();
-  //   try {
-  //     await trelloTasks.initialize();
-  //     await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
-  //     const tasks = await trelloTasks.getTasks();
-  //     const projectMemberTrelloIds = new Set(
-  //       this.projectData.users
-  //         .map(user => user.trello?.id)
-  //         .filter((id): id is string => Boolean(id))
-  //     );
-  //     tasks.members = tasks.members.filter(member => projectMemberTrelloIds.has(member.trelloUsername));
-  //     await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, msg!.message_id);
-  //     const problem = PDDLProblemGenerator.generatePDDLProblem(tasks);
-  //     const plan = await PDDLProblemGenerator.solvePDDLProblem(problem, '../utils/full-domain.pddl');
-  //     await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
-  //     const sprintsCreated = await trelloTasks.applyPlan(tasks, plan);
-  //     await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg!.message_id);
-  //   } finally {
-  //     await trelloTasks.close();
-  //   }
-  // }
-
   private async solvePlanGreedy(
     ctx: Context,
     chatId: number,
     messageId: number | undefined,
-    sanitizedText: string
-  ): Promise<void> {
+    sanitizedText: string,
+    assignmentDecision?: 'keep' | 'ignore'
+  ): Promise<GreedySolveResult> {
     if (!this.languageAgent) {
       await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
-      return;
+      return 'completed';
     }
 
     const configuredBoardName = this.projectData.trelloBoard?.trim();
     if (!configuredBoardName) {
       await this.sayInChat('I cannot plan tasks because the project has no Trello board configured. Please set it up first.', sanitizedText, ctx, chatId);
-      return;
+      return 'completed';
     }
 
-    const msg = await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
+    let msg = await this.sayInChat("ok, I'll work on a planification for the project. This can take a while, so please be patient.", sanitizedText, ctx, chatId);    
     const trelloTasks = new TrelloTasks();
     try {
       await trelloTasks.initialize(configuredBoardName);
-      await this.sayInChat("Firstly, let's check the tasks have the required structure.", sanitizedText, ctx, chatId, msg!.message_id);
+      msg = await this.sayInChat("Firstly, I'll check that the tasks have the required structure.", sanitizedText, ctx, chatId, msg);
       const tasks = await trelloTasks.getTasks();
-      tasks.tasks.forEach(task => task.assigned = null); // ignore current assignments for testing
-      const projectMemberTrelloIds = new Set(
-        this.projectData.users
-          .map(user => user.trello?.id)
-          .filter((id): id is string => Boolean(id))
-      );
-      const capacityByMemberId = new Map<string, number>();
-      for (const user of this.projectData.users) {
-        if (user.trello?.id && typeof user.sprint_availability === 'number') {
-          capacityByMemberId.set(user.trello.id, user.sprint_availability);
-        }
+      const suitability = this.checkSuitabilityForPlanning(tasks);
+      if (suitability.withError.length > 0) {
+        msg = await this.sayInChat(
+          "I've found some problems that must be fixed before I can generate a plan: \n" + suitability.withError.map(e => `- Task "${e.task}": ${e.error}`).join('\n') +
+          "\n\nPlease fix these issues in Trello and run the planification again.\nYou can answer this message to provide the fixings.",
+          sanitizedText, ctx, chatId, msg);
+        return 'completed';
+      } else {
+        msg = await this.sayInChat(`Great! I've found ${suitability.suitable.length} suitable tasks for planning, and ${suitability.completed.length} completed tasks that will be ignored. I'll proceed with the planification.`, sanitizedText, ctx, chatId, msg);
       }
-      tasks.members = tasks.members
-        .filter(member => projectMemberTrelloIds.has(member.trelloUsername))
-        .map(member => {
-          const configuredCapacity = capacityByMemberId.get(member.trelloUsername);
-          return configuredCapacity !== undefined
-            ? { ...member, capacity: configuredCapacity }
-            : member;
-        });
-      await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, msg!.message_id);
-      tasks.maxPath = (this.projectData.daysPerSprint ?? 7) * (this.projectData.pointsPerDay ?? 8);
-      const res = ProblemSolver.solveProblem(tasks);
-      await this.sayInChat("The plan has been computed. Let's reflect it in the Trello board.", sanitizedText, ctx, chatId, msg!.message_id);
-      const sprintsCreated = await trelloTasks.applyGreedyPlan(res);
-      await trelloTasks.cleanLists();
-      await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg!.message_id);
+
+      // Collect the names of completed tasks so that predecessor references to them can be dropped.
+      // Completed tasks are already done and must not be passed to the scheduler: they may lack a
+      // valid name or a positive estimate, both of which would cause GreedyProblemScheduler to throw.
+      const completedTaskNames = new Set(
+        suitability.completed
+          .map(t => t.name)
+          .filter((name): name is string => name !== null)
+      );
+      // Replace the task list with only the suitable tasks, stripping any predecessor references
+      // that point to completed tasks (since those dependencies are already satisfied).
+      tasks.tasks = suitability.suitable.map(task => ({
+        ...task,
+        predecessors: task.predecessors.filter(p => !completedTaskNames.has(p))
+      }));
+
+      if (suitability.existing_assignments && !assignmentDecision) {
+        msg = await this.askExistingAssignmentsDecision(
+          ctx,
+          chatId,
+          messageId,
+          sanitizedText,
+          this.cloneProblemInfo(tasks),
+          msg!
+        );
+        return 'awaiting_confirmation';
+      }
+
+      msg = await this.continueGreedyPlanning(
+        ctx,
+        chatId,
+        sanitizedText,
+        tasks,
+        msg!,
+        assignmentDecision,
+        trelloTasks
+      );
+      return 'completed';
     } finally {
       await trelloTasks.close();
     }
   }
+
+  private async askExistingAssignmentsDecision(
+    ctx: Context,
+    chatId: number,
+    messageId: number | undefined,
+    sanitizedText: string,
+    preparedProblem: ProblemInfo,
+    progressMessage: Message.TextMessage
+  ): Promise<Message.TextMessage> {
+    const token = randomUUID();
+    const expiresAt = Date.now() + Project.GREEDY_CONFIRMATION_TIMEOUT_MS;
+    this.pendingGreedyPlanConfirmation = {
+      token,
+      chatId,
+      messageId,
+      sanitizedText,
+      requesterId: ctx.from?.id,
+      expiresAt,
+      preparedProblem,
+      progressMessage
+    };
+    this.greedyPlanningState = 'awaiting_confirmation';
+
+    const confirmationMessage = progressMessage.text + "\n\n" + "I've found existing task assignments. Do you want to keep them for planning? (This confirmation expires in 5 minutes)";
+    const replyMarkup = {
+      inline_keyboard: [[
+        { text: 'Yes', callback_data: `greedy_assignments:yes:${token}` },
+        { text: 'No', callback_data: `greedy_assignments:no:${token}` },
+        { text: 'Cancel', callback_data: `greedy_assignments:cancel:${token}` }
+      ]]
+    };
+
+    try {
+      const ret = await ctx.telegram.editMessageText(
+        chatId,
+        progressMessage.message_id,
+        undefined,
+        confirmationMessage,
+        { reply_markup: replyMarkup }
+      );
+      return ret as Message.TextMessage;
+    } catch (error) {
+      logger.debug('Could not edit progress message for assignment confirmation, falling back to a new message', {
+        error: error instanceof Error ? error.message : String(error),
+        chatId,
+        progressMessage
+      });
+    }
+
+    const ret = await ctx.telegram.sendMessage(chatId, confirmationMessage, {
+      ...(messageId ? { reply_parameters: { message_id: messageId } } : {}),
+      reply_markup: replyMarkup
+    });
+    return ret;
+  }
+
+  async onCallbackQuery(ctx: Context): Promise<void> {
+    await this.trackUser(ctx);
+
+    if (!ctx.callbackQuery || !('data' in ctx.callbackQuery) || typeof ctx.callbackQuery.data !== 'string') {
+      return;
+    }
+
+    const callbackData = ctx.callbackQuery.data;
+    if (!callbackData.startsWith('greedy_assignments:')) {
+      return;
+    }
+
+    const pending = this.pendingGreedyPlanConfirmation;
+    if (!pending) {
+      await ctx.answerCbQuery('No pending planning confirmation was found.');
+      return;
+    }
+
+    if (Date.now() > pending.expiresAt) {
+      this.pendingGreedyPlanConfirmation = null;
+      this.greedyPlanningState = 'idle';
+      await ctx.answerCbQuery('This confirmation has expired. Please run planning again.', {
+        show_alert: true
+      });
+
+      await ctx.telegram.sendMessage(
+        pending.chatId,
+        'The planning confirmation has expired. Please run /plan again to restart the process.'
+      ).catch(() => undefined);
+
+      const callbackMessage = 'message' in ctx.callbackQuery ? ctx.callbackQuery.message : undefined;
+      if (callbackMessage && 'message_id' in callbackMessage && 'chat' in callbackMessage) {
+        await ctx.telegram.editMessageReplyMarkup(
+          callbackMessage.chat.id,
+          callbackMessage.message_id,
+          undefined,
+          {
+            inline_keyboard: []
+          }
+        ).catch(() => undefined);
+      }
+
+      return;
+    }
+
+    const [prefix, decision, token] = callbackData.split(':');
+    if (prefix !== 'greedy_assignments' || (decision !== 'yes' && decision !== 'no' && decision !== 'cancel') || !token) {
+      await ctx.answerCbQuery('Invalid confirmation option.');
+      return;
+    }
+
+    if (token !== pending.token) {
+      await ctx.answerCbQuery('This confirmation is outdated.');
+      return;
+    }
+
+    if (pending.requesterId && pending.requesterId !== ctx.from?.id) {
+      await ctx.answerCbQuery('Only the user who started the planning can answer this.', {
+        show_alert: true
+      });
+      return;
+    }
+
+    const callbackMessage = 'message' in ctx.callbackQuery ? ctx.callbackQuery.message : undefined;
+    if (callbackMessage && 'message_id' in callbackMessage && 'chat' in callbackMessage) {
+      await ctx.telegram.editMessageReplyMarkup(
+        callbackMessage.chat.id,
+        callbackMessage.message_id,
+        undefined,
+        {
+          inline_keyboard: []
+        }
+      ).catch(error => {
+        logger.debug('Could not clear inline keyboard after confirmation', {
+          error: error instanceof Error ? error.message : String(error),
+          chatId: callbackMessage.chat.id
+        });
+      });
+    }
+
+    if (decision === 'cancel') {
+      this.pendingGreedyPlanConfirmation = null;
+      this.greedyPlanningState = 'idle';
+      await ctx.answerCbQuery('Planning cancelled.');
+      await ctx.telegram.sendMessage(
+        pending.chatId,
+        'Planning has been cancelled. You can run /plan again whenever you want.'
+      ).catch(() => undefined);
+      return;
+    }
+
+    await ctx.answerCbQuery('Received. Continuing planning...');
+
+    const decisionToApply = decision === 'yes' ? 'keep' : 'ignore';
+    const preparedProblem = this.cloneProblemInfo(pending.preparedProblem);
+    const progressMessage = pending.progressMessage;
+    this.pendingGreedyPlanConfirmation = null;
+    this.greedyPlanningState = 'running';
+
+    try {
+      const configuredBoardName = this.projectData.trelloBoard?.trim();
+      if (!configuredBoardName) {
+        await ctx.telegram.sendMessage(
+          pending.chatId,
+          'I cannot continue planning because the project has no Trello board configured. Please set it up first.'
+        );
+        this.greedyPlanningState = 'idle';
+        return;
+      }
+
+      const trelloTasks = new TrelloTasks();
+      try {
+        await trelloTasks.initialize(configuredBoardName);
+        await this.continueGreedyPlanning(
+          ctx,
+          pending.chatId,
+          pending.sanitizedText,
+          preparedProblem,
+          progressMessage,
+          decisionToApply,
+          trelloTasks
+        );
+      } finally {
+        await trelloTasks.close();
+      }
+
+      this.greedyPlanningState = 'idle';
+      this.projectData.phase = 'execution';
+      await this.save();
+    } catch (error) {
+      this.greedyPlanningState = 'idle';
+      throw error;
+    }
+  }
+
+  private cloneProblemInfo(problem: ProblemInfo): ProblemInfo {
+    return {
+      maxPath: problem.maxPath,
+      firstSprintMaxPath: problem.firstSprintMaxPath,
+      members: problem.members.map(member => ({ ...member })),
+      tasks: problem.tasks.map(task => ({
+        ...task,
+        predecessors: [...task.predecessors],
+        currentMemberIds: [...task.currentMemberIds]
+      }))
+    };
+  }
+
+  private async continueGreedyPlanning(
+    ctx: Context,
+    chatId: number,
+    sanitizedText: string,
+    tasks: ProblemInfo,
+    progressMessage: Message.TextMessage,
+    assignmentDecision: 'keep' | 'ignore' | undefined,
+    trelloTasks: TrelloTasks
+  ): Promise<Message.TextMessage> {
+    if (assignmentDecision === 'ignore') {
+      tasks.tasks.forEach(task => task.assigned = null);
+      await this.sayInChat("I'll ignore the existing assignments and generate a new plan from scratch.", sanitizedText, ctx, chatId, progressMessage);
+    } else if (assignmentDecision === 'keep') {
+      await this.sayInChat("Perfect, I'll keep existing assignments and complete the remaining planning.", sanitizedText, ctx, chatId, progressMessage);
+    }
+
+    const projectMemberTrelloIds = new Set(
+      this.projectData.users
+        .map(user => user.trello?.id)
+        .filter((id): id is string => Boolean(id))
+    );
+    const capacityByMemberId = new Map<string, number>();
+    for (const user of this.projectData.users) {
+      if (user.trello?.id && typeof user.sprint_availability === 'number') {
+        capacityByMemberId.set(user.trello.id, user.sprint_availability);
+      }
+    }
+    tasks.members = tasks.members
+      .filter(member => projectMemberTrelloIds.has(member.trelloUsername))
+      .map(member => {
+        const configuredCapacity = capacityByMemberId.get(member.trelloUsername);
+        return configuredCapacity !== undefined
+          ? { ...member, capacity: configuredCapacity }
+          : member;
+      });
+    let msg = await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, progressMessage);
+    tasks.maxPath = (this.projectData.daysPerSprint ?? 7) * (this.projectData.pointsPerDay ?? 8);
+    if (this.projectData.currentDayInSprint && this.projectData.currentDayInSprint > 1) {
+      const remainingDays = (this.projectData.daysPerSprint ?? 7) - (this.projectData.currentDayInSprint - 1);
+      tasks.firstSprintMaxPath = remainingDays * (this.projectData.pointsPerDay ?? 8);
+    }
+    const res = ProblemSolver.solveProblem(tasks);
+    msg = await this.sayInChat("The plan has been computed. I'm going to reflect it in the Trello board.", sanitizedText, ctx, chatId, msg);
+    const sprintsCreated = await trelloTasks.applyGreedyPlan(res, this.projectData.currentSprint ?? 1);
+    await trelloTasks.cleanLists();
+    msg = await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg);
+    return msg;
+  }
+
+  protected checkSuitabilityForPlanning(tasks: ProblemInfo): { suitable: Task[], completed: Task[], withError: { task: string, error: string }[], existing_assignments: boolean} {
+    const suitable: Task[] = [];
+    const completed: Task[] = [];
+    const withError: { task: string, error: string }[] = [];
+    let existingAssignments = false;
+    tasks.tasks.forEach(task => { 
+      // Completed tasks can be ignored
+      if (task.dueComplete) {
+        completed.push(task);
+        return;
+      }
+
+      let exclude = false;
+      // All tasks must have a suitable prefix
+      if (!task.name) {
+        withError.push({ task: task.fullName, error: 'Incorrect prefix' });
+        exclude = true;
+      }
+      // All tasks must have an estimate 
+      if (task.estimate <= 0) {
+        withError.push({ task: task.name ?? task.fullName, error: 'Missing or invalid estimate' });
+        exclude = true;
+      }
+      // All predecessors must exist in the list
+      for (const predecessor of task.predecessors) {
+        if (!tasks.tasks.find(t => t.name === predecessor)) {
+          withError.push({ task: task.name ?? task.fullName, error: `Predecessor ${predecessor} not found` });
+          exclude = true;
+        }
+      }
+      if (!exclude) {
+        existingAssignments ||= (task.assigned != null);
+        suitable.push(task);
+      }
+    });
+    return { suitable, completed, withError, existing_assignments: existingAssignments };
+  }
   
-  private async sayInChat(message: string, sanitizedText: string, ctx: Context, chatId: number, edit_msgId?: number): Promise<Message.TextMessage | undefined> {
+  private async sayInChat(message: string, sanitizedText: string, ctx: Context, chatId: number, edit_msg?: Message.TextMessage): Promise<Message.TextMessage> {
     const response = await this.languageAgent!.askMessage(
       message,
       sanitizedText
     );
 
-    if (edit_msgId) {
-      await ctx.telegram.editMessageText(chatId, edit_msgId, undefined, response.content);
-      return undefined;
+    if (edit_msg) {
+      const res = await ctx.telegram.editMessageText(chatId, edit_msg.message_id, undefined, edit_msg.text + '\n\n' + response.content);
+      return res as Message.TextMessage;
     }
 
     return await ctx.telegram.sendMessage(chatId, response.content);
@@ -726,6 +1125,9 @@ export class Project {
       case 'plan':
         await this.handlePlanning(ctx, this.projectData.id);
         break;
+      case 'current':
+        await this.handleCurrent(ctx, text);
+        break;
       default:
         logger.warn('Unknown command', { command, chatId: this.projectData.id });
     }
@@ -741,14 +1143,91 @@ Available commands:
 /start - Start the bot
 /help - Show this help
 /plan - Generate a plan for the project
+/current sprint day - Set current sprint and current day in sprint
     `);
   }
 
+  private parseCurrentCommand(text: string): { sprint: number; day: number } | null {
+    const tokens = text.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length !== 2) {
+      return null;
+    }
+
+    const sprint = this.parsePositiveIntegerToken(tokens[0]);
+    const day = this.parsePositiveIntegerToken(tokens[1]);
+
+    if (sprint === null || day === null) {
+      return null;
+    }
+
+    return { sprint, day };
+  }
+
+  private parsePositiveIntegerToken(token: string): number | null {
+    if (!/^\d+$/.test(token)) {
+      return null;
+    }
+
+    const parsed = Number.parseInt(token, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return null;
+    }
+
+    return parsed;
+  }
+
+  private async handleCurrent(ctx: Context, text: string): Promise<void> {
+    const parsed = this.parseCurrentCommand(text);
+    if (!parsed) {
+      await ctx.reply('Usage: /current sprint day (example: /current 3 5)');
+      return;
+    }
+
+    const { sprint, day } = parsed;
+    if (typeof this.projectData.daysPerSprint === 'number' && day > this.projectData.daysPerSprint) {
+      await ctx.reply(`Invalid day: ${day}. It must be <= daysPerSprint (${this.projectData.daysPerSprint}).`);
+      return;
+    }
+
+    const hasChanges = this.projectData.currentSprint !== sprint
+      || this.projectData.currentDayInSprint !== day;
+
+    this.projectData.currentSprint = sprint;
+    this.projectData.currentDayInSprint = day;
+
+    if (hasChanges) {
+      await this.save();
+      logger.info('Updated current sprint info', {
+        chatId: this.projectData.id,
+        currentSprint: sprint,
+        currentDayInSprint: day,
+        updatedBy: ctx.from?.id
+      });
+    }
+
+    await ctx.reply(`Current progress updated: sprint ${sprint}, day ${day}.`);
+  }
+
   private async handlePlanning(ctx: Context, chatId: number,): Promise<void> {
+    if (this.greedyPlanningState !== 'idle') {
+      await ctx.reply('I cannot start a new plan right now because another planning is already in progress.');
+      return;
+    }
+
     // await this.handlePDDLIntention(ctx, chatId, undefined, "I want to generate a plan for the project, feedback in english");
-    await this.solvePlanGreedy(ctx, chatId, undefined, "I want to generate a plan for the project, feedback in english");
-    this.projectData.phase = 'execution';
-    await this.save();
+    this.greedyPlanningState = 'running';
+
+    try {
+      const result = await this.solvePlanGreedy(ctx, chatId, undefined, "I want to generate a plan for the project, feedback in english");
+      if (result === 'completed') {
+        this.greedyPlanningState = 'idle';
+        this.projectData.phase = 'execution';
+        await this.save();
+      }
+    } catch (error) {
+      this.greedyPlanningState = 'idle';
+      throw error;
+    }
   }
 
 }

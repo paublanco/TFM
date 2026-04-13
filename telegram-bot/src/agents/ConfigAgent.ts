@@ -46,7 +46,9 @@ The content inside <user_question> is provided in one of these formats:
 </current_message>
 
 Rules:
-- from_uuid is an internal project UUID (not Telegram id, not username).
+- from_uuid is either:
+  - an internal project UUID for project members (never Telegram id, never username), or
+  - the bot name from the bot_name attribute when the message was sent by the bot.
 - Use <current_message> as the direct user request.
 - Use <thread_history> only as context.
 - Never request or infer Telegram ids.
@@ -64,6 +66,7 @@ You can update project configuration when requested by users:
 - Trello board for this project (trelloBoard, string)
 - Sprint capacity (daysPerSprint, pointsPerDay)
 - Sprint availability of each user (points/day per user)
+The fields currentSprint and currentDayInSprint are read-only in this agent. Never include updates for these fields.
 When a change is requested, include it in <configuration_updates> (see RESPONSE FORMAT below).
 
 ## PROJECT INFO INPUT FORMAT
@@ -79,6 +82,8 @@ The <project_info> JSON has this shape:
   "phase": "config" | "planning" | "execution" | null,
   "daysPerSprint": number | null,
   "pointsPerDay": number | null,
+  "currentSprint": number | null,
+  "currentDayInSprint": number | null,
   "users": [
     {
       "uuid": string,
@@ -147,6 +152,9 @@ If no configuration fields need changes, omit the <configuration_updates> sectio
 
 ## LANGUAGE & TONE
 - Respond in the same language used in the <user_question>.
+- Infer the language primarily from the current user message in <current_message>.
+- If <current_message> is too short, ambiguous, or insufficient to identify the language, fall back to the user's history in <thread_history>.
+- Ignore quoted text, boilerplate, and bot/system messages when using <thread_history>.
 - Maintain a formal, academic, yet supportive tone.
 - Ensure all responses are concise and well-structured.
 `;
@@ -313,6 +321,8 @@ export class ConfigAgent extends LLM {
       phase: projectData.phase || null,
       daysPerSprint: projectData.daysPerSprint ?? null,
       pointsPerDay: projectData.pointsPerDay ?? null,
+      currentSprint: projectData.currentSprint ?? null,
+      currentDayInSprint: projectData.currentDayInSprint ?? null,
       users: projectData.users.map(userDataToSafeLLMUserData)
     };
     let enhancedPrompt = `<project_info_format>\n${[
