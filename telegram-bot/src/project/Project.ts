@@ -755,6 +755,22 @@ export class Project {
       } else {
         msg = await this.sayInChat(`Great! I've found ${suitability.suitable.length} suitable tasks for planning, and ${suitability.completed.length} completed tasks that will be ignored. I'll proceed with the planification.`, sanitizedText, ctx, chatId, msg);
       }
+
+      // Collect the names of completed tasks so that predecessor references to them can be dropped.
+      // Completed tasks are already done and must not be passed to the scheduler: they may lack a
+      // valid name or a positive estimate, both of which would cause GreedyProblemScheduler to throw.
+      const completedTaskNames = new Set(
+        suitability.completed
+          .map(t => t.name)
+          .filter((name): name is string => name !== null)
+      );
+      // Replace the task list with only the suitable tasks, stripping any predecessor references
+      // that point to completed tasks (since those dependencies are already satisfied).
+      tasks.tasks = suitability.suitable.map(task => ({
+        ...task,
+        predecessors: task.predecessors.filter(p => !completedTaskNames.has(p))
+      }));
+
       if (suitability.existing_assignments && !assignmentDecision) {
         msg = await this.askExistingAssignmentsDecision(
           ctx,
