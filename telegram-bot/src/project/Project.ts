@@ -15,6 +15,7 @@ import { ProblemInfo, Task, TrelloTasks } from '../utils/TrelloTasks';
 import { Message } from '@telegraf/types';
 import { ProblemSolver } from '../utils/ProblemSolver';
 import { SprintsAgent } from '../agents/SprintsAgent';
+import { GitHubWatcher } from '../utils/GitHubWatcher';
 
 export interface MentionThreadMessage {
   chat_id: number;
@@ -1128,6 +1129,9 @@ export class Project {
       case 'current':
         await this.handleCurrent(ctx, text);
         break;
+      case 'commits':
+        await this.handleCommits(ctx, text);
+        break;
       default:
         logger.warn('Unknown command', { command, chatId: this.projectData.id });
     }
@@ -1144,7 +1148,117 @@ Available commands:
 /help - Show this help
 /plan - Generate a plan for the project
 /current sprint day - Set current sprint and current day in sprint
+/commits [owner/repo] [lastSha] - Show new commits. If owner/repo is omitted, uses saved one.
     `);
+  }
+
+  private isValidCommitSha(sha: string): boolean {
+    return /^[a-f0-9]{7,40}$/i.test(sha);
+  }
+
+  private isValidRepositoryFullName(repository: string): boolean {
+    return /^[^/\s]+\/[^/\s]+$/.test(repository);
+  }
+
+  private async handleCommits(ctx: Context, text: string): Promise<void> {
+    const configuredToken = env.GITHUB_TOKEN?.trim();
+    if (!configuredToken) {
+      await ctx.reply('GitHub token is not configured. Please set GITHUB_TOKEN in .env.');
+      return;
+    }
+
+    const tokens = text.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length > 2) {
+      await ctx.reply('Usage: /commits [owner/repo] [lastSha]');
+      return;
+    }
+
+    let repository = this.projectData.githubRepository;
+    let lastKnownCommitSha: string | null = this.projectData.githubLastCommitSha ?? null;
+
+    if (tokens.length >= 1) {
+      const parsedRepository = tokens[0].trim();
+      if (!this.isValidRepositoryFullName(parsedRepository)) {
+        await ctx.reply('Invalid repository. Expected owner/repo. Usage: /commits [owner/repo] [lastSha]');
+        return;
+      }
+
+      repository = parsedRepository;
+      this.projectData.githubRepository = parsedRepository;
+    }
+
+    if (tokens.length === 2) {
+      const sha = tokens[1].trim();
+      if (!this.isValidCommitSha(sha)) {
+        await ctx.reply('Invalid lastSha. It must be a hexadecimal Git commit SHA (7-40 chars).');
+        return;
+      }
+
+      lastKnownCommitSha = sha;
+      this.projectData.githubLastCommitSha = sha;
+    }
+
+    if (!repository) {
+      await ctx.reply('Repository is not configured. Usage: /commits <owner/repo> [lastSha]');
+      return;
+    }
+
+    try {
+      const watcher = new GitHubWatcher(configuredToken, repository);
+      const commits = await watcher.getCommits(lastKnownCommitSha);
+
+      if (commits.length === 0) {
+        await ctx.reply(`No new commits found for repository ${repository}.`);
+        return;
+      }
+
+      const newestSha = commits[0].sha;
+      const needsSave = this.projectData.githubLastCommitSha !== newestSha;
+      this.projectData.githubLastCommitSha = newestSha;
+
+      if (needsSave || tokens.length >= 1) {
+        await this.save();
+      }
+
+      const maxCommitsToDisplay = 20;
+      const displayed = commits.slice(0, maxCommitsToDisplay);
+
+      const lines = displayed.flatMap((commit, index) => {
+        const author = commit.author.login ?? commit.author.name ?? commit.author.email ?? 'Unknown';
+        const details = [
+          `${index + 1}. ${commit.subject || '(no subject)'}`,
+          `Author: ${author}`,
+          `SHA: ${commit.sha}`
+        ];
+
+        if (commit.comments) {
+          details.push(`Comments: ${commit.comments}`);
+        }
+
+        return [...details, ''];
+      });
+
+      const hasMore = commits.length > maxCommitsToDisplay;
+      const moreLine = hasMore
+        ? [`...and ${commits.length - maxCommitsToDisplay} more commits.`]
+        : [];
+
+      await ctx.reply([
+        `Found ${commits.length} new commits in repository ${repository}:`,
+        '',
+        ...lines,
+        ...moreLine
+      ].join('\n').trim());
+    } catch (error) {
+      logger.error('Failed to fetch commits', {
+        error: error instanceof Error ? error.message : String(error),
+        chatId: this.projectData.id,
+        repository,
+        requestedBy: ctx.from?.id
+      });
+
+      await ctx.reply('Could not fetch commits from GitHub. Please verify token, repository name (owner/repo), and permissions.');
+    }
   }
 
   private parseCurrentCommand(text: string): { sprint: number; day: number } | null {

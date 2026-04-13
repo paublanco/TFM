@@ -6,6 +6,8 @@ dotenv.config();
 const envSchema = z.object({
   TELEGRAM_BOT_TOKEN: z.string().min(1, 'TELEGRAM_BOT_TOKEN is required'),
   TELEGRAM_HANDLER_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(300),
+  GITHUB_TOKEN: z.string().optional(),
+  GITHUB_API_BASE_URL: z.string().url().default('https://api.github.com'),
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.enum(['gemini-pro', 'gemini-2.5-flash']).default('gemini-2.5-flash'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
