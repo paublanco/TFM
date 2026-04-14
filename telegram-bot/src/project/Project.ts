@@ -379,6 +379,16 @@ export class Project {
             );
           }
           break;
+        case 'GITHUB':
+          await this.handleGitHubIntention(
+            ctx,
+            chatId,
+            messageId,
+            sanitizedText,
+            courtesyMessage,
+            sanitizedThreadHistory
+          );
+          break;
         // case 'PDDL':
         //   await this.handlePDDLIntention(
         //     ctx,
@@ -725,6 +735,53 @@ export class Project {
     }
 
     // Send the user message to Telegram
+    await ctx.telegram.sendMessage(chatId, response.content, {
+      reply_parameters: { message_id: messageId }
+    });
+  }
+
+  private buildThreadContextTextForPrompt(prompt: string, threadHistory?: LLMThreadHistoryMessage[]): string {
+    if (!threadHistory || threadHistory.length === 0) {
+      return prompt;
+    }
+
+    const serializedHistory = threadHistory
+      .map(message => {
+        const compactText = message.text.replace(/\n/g, ' ').trim();
+        return `[msg_id=${message.msg_id} from_uuid=${message.from_uuid} ts=${message.msg_timestamp}] ${compactText}`;
+      })
+      .join('\n');
+
+    return `<thread_history>\n${serializedHistory}\n</thread_history>\n\n<current_message>\n${prompt}\n</current_message>`;
+  }
+
+  private async handleGitHubIntention(
+    ctx: Context,
+    chatId: number,
+    messageId: number,
+    sanitizedText: string,
+    courtesyMessage: string,
+    threadHistory?: LLMThreadHistoryMessage[]
+  ): Promise<void> {
+    if (!this.githubAgent) {
+      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+        reply_parameters: { message_id: messageId }
+      });
+      return;
+    }
+
+    const workingMessage = await this.sendWorkingCourtesyMessage(ctx, chatId, messageId, courtesyMessage);
+    let response: Awaited<ReturnType<GitHubAgent['ask']>>;
+
+    try {
+      const promptWithContext = this.buildThreadContextTextForPrompt(sanitizedText, threadHistory);
+      response = await this.githubAgent.ask(promptWithContext, this.projectData);
+    } finally {
+      if (workingMessage) {
+        await this.deleteMessageSafe(ctx, chatId, workingMessage.message_id);
+      }
+    }
+
     await ctx.telegram.sendMessage(chatId, response.content, {
       reply_parameters: { message_id: messageId }
     });
@@ -1171,7 +1228,7 @@ Available commands:
   private async handleCommits(ctx: Context, text: string): Promise<void> {
     const userPrompt = text.trim().length > 0
       ? text
-      : "Resumeix els canvis recents de GitHub i proposa possibles actualitzacions a Trello. Tingues en compte només els canvis des del darrer commit ja revisat.";
+      : "Analyze GitHub commits since the last reviewed commit (githubLastCommitSha) and propose follow-up actions for Trello tasks. Return a clear and concise output with exactly these sections: 1) Commits: a bullet list of relevant commits, each including at least the commit message. 2) Modified tasks (proposal): a bullet list of tasks to update, each including only current points, proposed points, and completion status (completed or not completed). If any changes are proposed, finish with a final message saying the user can modify the tasks in Trello or ask the bot to perform the changes by replying to the current message. If no task changes are needed, omit that final message.";
 
     const response = await this.githubAgent!.ask(userPrompt, this.projectData);
     await ctx.reply(response.content);
