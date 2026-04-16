@@ -15,7 +15,6 @@ import { ProblemInfo, Task, TrelloTasks } from '../utils/TrelloTasks';
 import { Message } from '@telegraf/types';
 import { ProblemSolver } from '../utils/ProblemSolver';
 import { SprintsAgent } from '../agents/SprintsAgent';
-import { GitHubWatcher } from '../utils/GitHubWatcher';
 import { GitHubAgent } from '../agents/GitHubAgent';
 
 export interface MentionThreadMessage {
