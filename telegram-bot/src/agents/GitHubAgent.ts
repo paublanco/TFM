@@ -6,6 +6,11 @@ import { TrelloMCPProvider } from '../llm/TrelloMCPProvider';
 import { GitHubMCP } from '../utils/GitHubMCP';
 import { ProjectData, userDataToSafeLLMUserData } from '../project/types';
 
+export interface GitHubLLMResponse extends ILLMResponse {
+  userMessage: string;
+  githubLastCommitSha?: string;
+}
+
 const SYSTEM_PROMPT = `
 ## ROLE & IDENTITY
 You are a specialized academic assistant for Telegram project groups. Your persona is that of a university tutor: professional, polite, precise, and helpful.
@@ -116,6 +121,23 @@ Completed points: 0
 - Adapt output format to the question instead of forcing a single template.
 - If the user asks for summaries or lists, provide compact bullet points.
 - If proposed changes are included, clearly separate observed facts from recommendations.
+
+## RESPONSE FORMAT (MANDATORY)
+Your response MUST follow this exact structure:
+
+<user_message>
+[Message intended for the user]
+</user_message>
+
+<github_last_commit_sha>
+[The most recent commit SHA that should be persisted in project data]
+</github_last_commit_sha>
+
+Rules:
+- The <user_message> section is always required.
+- Include <github_last_commit_sha> only when you can provide a valid SHA that should update githubLastCommitSha in the project.
+- If there is no SHA to persist, omit the <github_last_commit_sha> section completely.
+- Never include internal metadata outside these tags.
 `;
 
 export class GitHubAgent extends LLM {
@@ -151,7 +173,7 @@ export class GitHubAgent extends LLM {
     }
   }
 
-  async ask(prompt: string, projectData?: ProjectData): Promise<ILLMResponse> {
+  async ask(prompt: string, projectData?: ProjectData): Promise<GitHubLLMResponse> {
     await this.mcpInitialization;
 
     const mcps: unknown[] = [];
@@ -163,12 +185,41 @@ export class GitHubAgent extends LLM {
     }
 
     const fullPrompt = projectData ? this.buildPrompt(prompt, projectData) : prompt;
+    let response: ILLMResponse;
 
     if (mcps.length === 0) {
-      return super.ask(fullPrompt);
+      response = await super.ask(fullPrompt);
+      return this.parseResponse(response);
     }
 
-    return this.askWithMCPs(fullPrompt, mcps);
+    response = await this.askWithMCPs(fullPrompt, mcps);
+    return this.parseResponse(response);
+  }
+
+  private parseResponse(response: ILLMResponse): GitHubLLMResponse {
+    const content = response.content;
+
+    const userMessageMatch = content.match(/<user_message>([\s\S]*?)<\/user_message>/);
+    const userMessage = userMessageMatch?.[1]?.trim() || content.trim();
+
+    const shaMatch = content.match(/<github_last_commit_sha>([\s\S]*?)<\/github_last_commit_sha>/);
+    const rawSha = shaMatch?.[1]?.trim();
+
+    let githubLastCommitSha: string | undefined;
+    if (rawSha && /^[a-f0-9]{7,40}$/i.test(rawSha)) {
+      githubLastCommitSha = rawSha;
+    } else if (rawSha) {
+      logger.warn('GitHubAgent returned invalid github_last_commit_sha format', {
+        rawSha,
+        contentPreview: content.slice(0, 200)
+      });
+    }
+
+    return {
+      ...response,
+      userMessage,
+      githubLastCommitSha
+    };
   }
 
   private buildPrompt(prompt: string, projectData: ProjectData): string {
