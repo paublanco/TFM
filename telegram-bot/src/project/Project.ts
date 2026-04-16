@@ -1239,8 +1239,12 @@ Available commands:
       ? text
       : "Analyze GitHub commits since the last reviewed commit (githubLastCommitSha) and propose follow-up actions for Trello tasks. Return a clear and concise output with exactly these sections: 1) Commits: a bullet list of relevant commits, each including at least the commit message. 2) Modified tasks (proposal): a bullet list of tasks to update, each including only current points, proposed points, and completion status (completed or not completed). If any changes are proposed, finish with a final message saying the user can modify the tasks in Trello or ask the bot to perform the changes by replying to the current message. If no task changes are needed, omit that final message.";
 
-    const response = await this.githubAgent!.ask(userPrompt, this.projectData);
+    if (!this.githubAgent) {
+      await ctx.reply("LLM is not configured");
+      return;
+    }
 
+    const response = await this.githubAgent.ask(userPrompt, this.projectData);
     if (response.githubLastCommitSha && response.githubLastCommitSha !== this.projectData.githubLastCommitSha) {
       this.projectData.githubLastCommitSha = response.githubLastCommitSha;
       await this.save();
