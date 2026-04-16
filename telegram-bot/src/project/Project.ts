@@ -1221,7 +1221,7 @@ Available commands:
 /help - Show this help
 /plan - Generate a plan for the project
 /current sprint day - Set current sprint and current day in sprint
-/commits [owner/repo] [lastSha] - Show new commits. If owner/repo is omitted, uses saved one.
+/commits - Show new commits.
     `);
   }
 
