@@ -15,6 +15,7 @@ import { ProblemInfo, Task, TrelloTasks } from '../utils/TrelloTasks';
 import { Message } from '@telegraf/types';
 import { ProblemSolver } from '../utils/ProblemSolver';
 import { SprintsAgent } from '../agents/SprintsAgent';
+import { GitHubAgent } from '../agents/GitHubAgent';
 
 export interface MentionThreadMessage {
   chat_id: number;
@@ -51,6 +52,7 @@ export class Project {
   private intentionAgent: IntentionAgent | null = null;
   private planningAgent: PlanningAgent | null = null;
   private sprintsAgent: SprintsAgent | null = null;
+  private githubAgent: GitHubAgent | null = null;
   // private pddlAgent: PDDLExtractorAgent | null = null;
   private languageAgent: GeneralLanguageAgent | null = null;
   private pendingGreedyPlanConfirmation: PendingGreedyPlanConfirmation | null = null;
@@ -74,8 +76,14 @@ export class Project {
       this.intentionAgent = new IntentionAgent(config);
       this.planningAgent = new PlanningAgent(config);
       this.sprintsAgent = new SprintsAgent(config);
+      this.githubAgent = new GitHubAgent(config);
       // this.pddlAgent = new PDDLExtractorAgent(config);
       this.languageAgent = new GeneralLanguageAgent(config);
+
+      logger.debug('Project agents initialized', {
+        projectId: projectData.id,
+        hasGitHubAgent: this.githubAgent !== null
+      });
     }
 
     // Register this project instance globally
@@ -369,6 +377,16 @@ export class Project {
               sanitizedThreadHistory
             );
           }
+          break;
+        case 'GITHUB':
+          await this.handleGitHubIntention(
+            ctx,
+            chatId,
+            messageId,
+            sanitizedText,
+            courtesyMessage,
+            sanitizedThreadHistory
+          );
           break;
         // case 'PDDL':
         //   await this.handlePDDLIntention(
@@ -717,6 +735,62 @@ export class Project {
 
     // Send the user message to Telegram
     await ctx.telegram.sendMessage(chatId, response.content, {
+      reply_parameters: { message_id: messageId }
+    });
+  }
+
+  private buildThreadContextTextForPrompt(prompt: string, threadHistory?: LLMThreadHistoryMessage[]): string {
+    if (!threadHistory || threadHistory.length === 0) {
+      return prompt;
+    }
+
+    const serializedHistory = threadHistory
+      .map(message => {
+        const compactText = message.text.replace(/\n/g, ' ').trim();
+        return `[msg_id=${message.msg_id} from_uuid=${message.from_uuid} ts=${message.msg_timestamp}] ${compactText}`;
+      })
+      .join('\n');
+
+    return `<thread_history>\n${serializedHistory}\n</thread_history>\n\n<current_message>\n${prompt}\n</current_message>`;
+  }
+
+  private async handleGitHubIntention(
+    ctx: Context,
+    chatId: number,
+    messageId: number,
+    sanitizedText: string,
+    courtesyMessage: string,
+    threadHistory?: LLMThreadHistoryMessage[]
+  ): Promise<void> {
+    if (!this.githubAgent) {
+      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+        reply_parameters: { message_id: messageId }
+      });
+      return;
+    }
+
+    const workingMessage = await this.sendWorkingCourtesyMessage(ctx, chatId, messageId, courtesyMessage);
+    let response: Awaited<ReturnType<GitHubAgent['ask']>>;
+
+    try {
+      const promptWithContext = this.buildThreadContextTextForPrompt(sanitizedText, threadHistory);
+      response = await this.githubAgent.ask(promptWithContext, this.projectData);
+
+      if (response.githubLastCommitSha && response.githubLastCommitSha !== this.projectData.githubLastCommitSha) {
+        this.projectData.githubLastCommitSha = response.githubLastCommitSha;
+        await this.save();
+        logger.info('Updated githubLastCommitSha from GitHub intention response', {
+          chatId: this.projectData.id,
+          githubLastCommitSha: response.githubLastCommitSha
+        });
+      }
+    } finally {
+      if (workingMessage) {
+        await this.deleteMessageSafe(ctx, chatId, workingMessage.message_id);
+      }
+    }
+
+    await ctx.telegram.sendMessage(chatId, response.userMessage, {
       reply_parameters: { message_id: messageId }
     });
   }
@@ -1128,6 +1202,9 @@ export class Project {
       case 'current':
         await this.handleCurrent(ctx, text);
         break;
+      case 'commits':
+        await this.handleCommits(ctx, text);
+        break;
       default:
         logger.warn('Unknown command', { command, chatId: this.projectData.id });
     }
@@ -1144,8 +1221,41 @@ Available commands:
 /help - Show this help
 /plan - Generate a plan for the project
 /current sprint day - Set current sprint and current day in sprint
+/commits - Show new commits.
     `);
   }
+
+  private isValidCommitSha(sha: string): boolean {
+    return /^[a-f0-9]{7,40}$/i.test(sha);
+  }
+
+  private isValidRepositoryFullName(repository: string): boolean {
+    return /^[^/\s]+\/[^/\s]+$/.test(repository);
+  }
+
+  private async handleCommits(ctx: Context, text: string): Promise<void> {
+    const userPrompt = text.trim().length > 0
+      ? text
+      : "Analyze GitHub commits since the last reviewed commit (githubLastCommitSha) and propose follow-up actions for Trello tasks. Return a clear and concise output with exactly these sections: 1) Commits: a bullet list of relevant commits, each including at least the commit message. 2) Modified tasks (proposal): a bullet list of tasks to update, each including only current points, proposed points, and completion status (completed or not completed). If any changes are proposed, finish with a final message saying the user can modify the tasks in Trello or ask the bot to perform the changes by replying to the current message. If no task changes are needed, omit that final message.";
+
+    if (!this.githubAgent) {
+      await ctx.reply("LLM is not configured");
+      return;
+    }
+
+    const response = await this.githubAgent.ask(userPrompt, this.projectData);
+    if (response.githubLastCommitSha && response.githubLastCommitSha !== this.projectData.githubLastCommitSha) {
+      this.projectData.githubLastCommitSha = response.githubLastCommitSha;
+      await this.save();
+      logger.info('Updated githubLastCommitSha from /commits response', {
+        chatId: this.projectData.id,
+        githubLastCommitSha: response.githubLastCommitSha
+      });
+    }
+
+    await ctx.reply(response.userMessage);
+  }
+
 
   private parseCurrentCommand(text: string): { sprint: number; day: number } | null {
     const tokens = text.trim().split(/\s+/).filter(Boolean);

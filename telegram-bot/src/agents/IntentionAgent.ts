@@ -2,7 +2,7 @@ import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
 import { ILLMResponse, LLM, LLMProvider, LLMThreadHistoryMessage } from '../llm/LLM';
 
-export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' |'OTHER';
+export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' | 'GITHUB' | 'OTHER';
 
 export interface IntentionLLMResponse extends ILLMResponse {
   userMessage?: string;
@@ -41,8 +41,9 @@ Rules:
 Your sole mission is to classify the intention of the user's question. Your response must include one of the following intentions:
 - CONFIGURATION: questions related to members of the groups and their attributes (e.g. Trello ID, name, username, etc.) or requests to update them. The management of the statement of the project also falls under this category. It also includes updates to Trello board (trelloBoard), sprint capacity (daysPerSprint, pointsPerDay) and per-user sprint availability.
 - PLANNING: questions related to task planing, monitoring and management (creation, modification), deadlines, track of the plan, structure of the project or similar topics. Include here all the questions related to the orgainization and management of the project, except those related to the generation of a complete planification. Keep in mind that the project is managed in a Trello board
+- GITHUB: questions related to GitHub commits, repository progress, commit summaries, and proposals to update Trello tasks based on repository changes.
 - OTHER: any other questions that do not fit the above categories.
-In case of OTHER intention, you have to politely inform the user that you can only assist with questions related to CONFIGURATION and PLANNING, and that for other topics they should  use other resources.
+In case of OTHER intention, you have to politely inform the user that you can only assist with questions related to CONFIGURATION, PLANNING and GITHUB, and that for other topics they should use other resources.
 
 ## RESPONSE FORMAT
 Your response MUST follow this exact structure:
@@ -56,7 +57,7 @@ Your response MUST follow this exact structure:
 </user_message>
 
 <courtesy_message>
-[For CONFIGURATION or PLANNING only: a brief courtesy message in the detected user language that includes the user name from user_name attribute, says work is starting now, and explains this may take some time depending on complexity while politely asking for patience.]
+[For CONFIGURATION, PLANNING or GITHUB only: a brief courtesy message in the detected user language that includes the user name from user_name attribute, says work is starting now, and explains this may take some time depending on complexity while politely asking for patience.]
 </courtesy_message>
 
 If the intention is not OTHER, totally remove the <user_message> section from the response.
@@ -135,7 +136,7 @@ export class IntentionAgent extends LLM {
 
     if (intentionMatch) {
       const intentionText = intentionMatch[1].trim().toUpperCase();
-      const validIntentions: INTENTIONS[] = ['CONFIGURATION', 'PLANNING', 'OTHER'];
+      const validIntentions: INTENTIONS[] = ['CONFIGURATION', 'PLANNING', 'GITHUB', 'OTHER'];
       const isValidIntention = validIntentions.includes(intentionText as INTENTIONS);
 
       if (isValidIntention) {

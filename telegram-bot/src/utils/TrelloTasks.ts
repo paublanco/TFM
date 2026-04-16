@@ -292,26 +292,26 @@ export class TrelloTasks {
   /**
    * List all available Trello MCP tools
    */
-  // protected async listAvailableTools(): Promise<void> {
-  //   if (!this.trelloMCP) {
-  //     throw new Error('Trello MCP not initialized. Call initialize() first.');
-  //   }
+  public async listAvailableTools(): Promise<void> {
+    if (!this.trelloMCP) {
+      throw new Error('Trello MCP not initialized. Call initialize() first.');
+    }
 
-  //   console.log('\n=== Available Trello MCP Tools ===\n');
+    console.log('\n=== Available Trello MCP Tools ===\n');
 
-  //   // List tools from the client
-  //   const toolsList = await this.trelloMCP.client.listTools();
-  //   console.log('Raw tools from MCP server:');
-  //   toolsList.tools.forEach((tool: any) => {
-  //     console.log(`  - ${tool.name}: ${tool.description}`);
-  //   });
+    // List tools from the client
+    const toolsList = await this.trelloMCP.client.listTools();
+    console.log('Raw tools from MCP server:');
+    toolsList.tools.forEach((tool: any) => {
+      console.log(`  - ${tool.name}: ${tool.description}`);
+    });
 
-  //   console.log('\nProcessed tools (with prefix):');
-  //   this.trelloMCP.tools.forEach(tool => {
-  //     console.log(`  - ${tool.name}: ${tool.description}`);
-  //   });
-  //   console.log('\n');
-  // }
+    console.log('\nProcessed tools (with prefix):');
+    this.trelloMCP.tools.forEach(tool => {
+      console.log(`  - ${tool.name}: ${tool.description}`);
+    });
+    console.log('\n');
+  }
 
   async getTasks(): Promise<ProblemInfo> {
     console.log('Fetching all tasks from Trello board...');

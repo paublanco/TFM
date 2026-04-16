@@ -129,7 +129,7 @@ The block must contain one entry per line with the following keys and rules:
 Example:
 // START-METADATA
 Estimated points: 4
-Predecessors: ANA-1, DSN-2
+Predecessors: AN-1, DS-2
 Completed points: 0
 // END-METADATA
 
