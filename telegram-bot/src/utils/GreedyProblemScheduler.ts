@@ -32,6 +32,8 @@ export class GreedyProblemScheduler {
       ...options,
       maxPath: resolvedMaxPath,
       firstSprintMaxPath: options?.firstSprintMaxPath ?? problem.firstSprintMaxPath ?? resolvedMaxPath,
+      firstSprintMemberCapacities:
+        options?.firstSprintMemberCapacities ?? problem.firstSprintMemberCapacities,
     };
     this.analyzer = new TaskDependencyAnalyzer(this.tasks);
     this.priorityCache = new Map();
@@ -57,6 +59,11 @@ export class GreedyProblemScheduler {
     while (remaining.size > 0) {
       const sprint = this.scheduleSprint(sprints.length + 1, completed, remaining);
       if (sprint.assignments.length === 0) {
+        if (sprint.sprintNumber === 1) {
+          sprints.push(sprint);
+          continue;
+        }
+
         const blockedTasks = this.analyzer
           .getReadyTasks(completed, remaining)
           .map((task) => task.name)
@@ -108,6 +115,7 @@ export class GreedyProblemScheduler {
         memberLoad,
         alreadyCompleted,
         sprintPathCostByTask,
+        sprintNumber,
         sprintMaxPath
       );
       if (!candidate) {
@@ -142,6 +150,7 @@ export class GreedyProblemScheduler {
     memberLoad: Record<string, number>,
     alreadyCompleted: Set<string>,
     sprintPathCostByTask: Map<string, number>,
+    sprintNumber: number,
     sprintMaxPath: number | undefined
   ): Candidate | null {
     let best: Candidate | null = null;
@@ -154,7 +163,7 @@ export class GreedyProblemScheduler {
         : this.members;
 
       for (const member of candidateMembers) {
-        const capacityLimit = this.getMemberEffectiveSprintLimit(member, sprintMaxPath);
+        const capacityLimit = this.getMemberEffectiveSprintLimit(member, sprintNumber, sprintMaxPath);
         const used = memberLoad[member.trelloUsername] ?? 0;
         if (used + task.estimate > capacityLimit) {
           continue;
@@ -165,7 +174,7 @@ export class GreedyProblemScheduler {
           continue;
         }
 
-        const score = this.computeTaskMemberScore(task, member, used, capacityLimit, lockedMemberUsername !== null);
+        const score = this.computeTaskMemberScore(task, used, capacityLimit, lockedMemberUsername !== null);
         const current: Candidate = { task, member, score, sprintPathCost };
 
         if (!best || this.compareCandidates(current, best) > 0) {
@@ -179,7 +188,6 @@ export class GreedyProblemScheduler {
 
   private computeTaskMemberScore(
     task: Task,
-    member: Member,
     usedCapacity: number,
     capacityLimit: number,
     isLockedTask: boolean
@@ -198,7 +206,6 @@ export class GreedyProblemScheduler {
     }
 
     score += task.estimate / 1000;
-    score += member.trelloUsername.length / 100000;
 
     return score;
   }
@@ -214,7 +221,12 @@ export class GreedyProblemScheduler {
 
     const bTaskName = this.requireTaskName(b.task);
     const aTaskName = this.requireTaskName(a.task);
-    return bTaskName.localeCompare(aTaskName);
+    const taskNameCompare = bTaskName.localeCompare(aTaskName);
+    if (taskNameCompare !== 0) {
+      return taskNameCompare;
+    }
+
+    return b.member.trelloUsername.localeCompare(a.member.trelloUsername);
   }
 
   private requireTaskName(task: Task): string {
@@ -244,11 +256,20 @@ export class GreedyProblemScheduler {
     return username.length === 0 ? null : username;
   }
 
-  private getMemberEffectiveSprintLimit(member: Member, maxPath: number | undefined): number {
+  private getMemberEffectiveSprintLimit(member: Member, sprintNumber: number, maxPath: number | undefined): number {
+    const sprintCapacity = this.getSprintMemberCapacity(member, sprintNumber);
     if (maxPath === undefined) {
-      return member.capacity;
+      return sprintCapacity;
     }
-    return Math.min(member.capacity, maxPath);
+    return Math.min(sprintCapacity, maxPath);
+  }
+
+  private getSprintMemberCapacity(member: Member, sprintNumber: number): number {
+    if (sprintNumber === 1) {
+      return this.options.firstSprintMemberCapacities?.[member.trelloUsername] ?? member.capacity;
+    }
+
+    return member.capacity;
   }
 
   private getSprintMaxPath(sprintNumber: number): number | undefined {
@@ -256,8 +277,8 @@ export class GreedyProblemScheduler {
   }
 
   private getMaxMemberLimitAcrossSprints(member: Member): number {
-    const firstSprintLimit = this.getMemberEffectiveSprintLimit(member, this.options.firstSprintMaxPath);
-    const regularSprintLimit = this.getMemberEffectiveSprintLimit(member, this.options.maxPath);
+    const firstSprintLimit = this.getMemberEffectiveSprintLimit(member, 1, this.options.firstSprintMaxPath);
+    const regularSprintLimit = this.getMemberEffectiveSprintLimit(member, 2, this.options.maxPath);
     return Math.max(firstSprintLimit, regularSprintLimit);
   }
 
@@ -303,6 +324,23 @@ export class GreedyProblemScheduler {
     const firstSprintMaxPath = this.options.firstSprintMaxPath;
     if (firstSprintMaxPath !== undefined && firstSprintMaxPath <= 0) {
       throw new Error(`Invalid firstSprintMaxPath value: ${firstSprintMaxPath}`);
+    }
+
+    const firstSprintMemberCapacities = this.options.firstSprintMemberCapacities;
+    if (firstSprintMemberCapacities) {
+      for (const [memberUsername, capacity] of Object.entries(firstSprintMemberCapacities)) {
+        if (!memberByUsername.has(memberUsername)) {
+          throw new Error(
+            `Invalid firstSprintMemberCapacities entry for unknown member ${memberUsername}`
+          );
+        }
+
+        if (capacity <= 0) {
+          throw new Error(
+            `Invalid firstSprintMemberCapacities value for member ${memberUsername}: ${capacity}`
+          );
+        }
+      }
     }
 
     for (const task of this.tasks) {

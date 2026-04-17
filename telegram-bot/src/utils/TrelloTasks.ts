@@ -11,6 +11,7 @@ export interface Task {
   trelloId: string;
   name: string | null;
   fullName: string;
+  currentSprint: number | null;
   start?: Date | null;
   due?: Date | null;
   dueComplete?: boolean;
@@ -29,9 +30,11 @@ export interface Member {
 
 export interface ProblemInfo {
   tasks: Task[];
+  completedTasks?: Task[];
   members: Member[];
   maxPath?: number;
   firstSprintMaxPath?: number;
+  firstSprintMemberCapacities?: Record<string, number>;
 }
 
 /**
@@ -352,6 +355,15 @@ export class TrelloTasks {
         }
 
         const t = {
+          currentSprint: (() => {
+            const sprintMatch = card.listName?.trim().match(/^Sprint\s+(\d+)$/i);
+            if (!sprintMatch) {
+              return null;
+            }
+
+            const sprintNumber = parseInt(sprintMatch[1], 10);
+            return Number.isFinite(sprintNumber) ? sprintNumber : null;
+          })(),
           trelloId: card.id,
           name: nameMatch ? nameMatch[0].slice(1, -1) : null,
           fullName: card.name,

@@ -804,7 +804,7 @@ export class Project {
   ): Promise<GreedySolveResult> {
     if (!this.languageAgent) {
       await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
-      return 'completed';
+      return 'completed'; 6
     }
 
     const configuredBoardName = this.projectData.trelloBoard?.trim();
@@ -827,14 +827,14 @@ export class Project {
           sanitizedText, ctx, chatId, msg);
         return 'completed';
       } else {
-        msg = await this.sayInChat(`Great! I've found ${suitability.suitable.length} suitable tasks for planning, and ${suitability.completed.length} completed tasks that will be ignored. I'll proceed with the planification.`, sanitizedText, ctx, chatId, msg);
+        msg = await this.sayInChat(`Great! I've found ${suitability.suitable.length} suitable tasks for planning, and ${tasks.completedTasks?.length ?? 0} completed tasks that will be ignored. I'll proceed with the planification.`, sanitizedText, ctx, chatId, msg);
       }
 
       // Collect the names of completed tasks so that predecessor references to them can be dropped.
       // Completed tasks are already done and must not be passed to the scheduler: they may lack a
       // valid name or a positive estimate, both of which would cause GreedyProblemScheduler to throw.
       const completedTaskNames = new Set(
-        suitability.completed
+        (tasks.completedTasks ?? [])
           .map(t => t.name)
           .filter((name): name is string => name !== null)
       );
@@ -1066,7 +1066,15 @@ export class Project {
     return {
       maxPath: problem.maxPath,
       firstSprintMaxPath: problem.firstSprintMaxPath,
+      firstSprintMemberCapacities: problem.firstSprintMemberCapacities
+        ? { ...problem.firstSprintMemberCapacities }
+        : undefined,
       members: problem.members.map(member => ({ ...member })),
+      completedTasks: problem.completedTasks?.map(task => ({
+        ...task,
+        predecessors: [...task.predecessors],
+        currentMemberIds: [...task.currentMemberIds]
+      })),
       tasks: problem.tasks.map(task => ({
         ...task,
         predecessors: [...task.predecessors],
@@ -1110,6 +1118,38 @@ export class Project {
           ? { ...member, capacity: configuredCapacity }
           : member;
       });
+
+    const currentSprint = this.projectData.currentSprint ?? 1;
+    const firstSprintMemberCapacities: Record<string, number> = Object.fromEntries(
+      tasks.members.map(member => [member.trelloUsername, member.capacity])
+    );
+
+    const applyCompletedPointsToFirstSprintCapacities = (task: Task): void => {
+      if (task.currentSprint !== currentSprint || task.completion <= 0) {
+        return;
+      }
+
+      const assignedMemberUsername = task.assigned?.trim();
+      if (!assignedMemberUsername || !(assignedMemberUsername in firstSprintMemberCapacities)) {
+        return;
+      }
+
+      firstSprintMemberCapacities[assignedMemberUsername] = Math.max(
+        0,
+        firstSprintMemberCapacities[assignedMemberUsername] - task.completion
+      );
+    };
+
+    for (const task of tasks.tasks) {
+      applyCompletedPointsToFirstSprintCapacities(task);
+    }
+
+    for (const task of tasks.completedTasks ?? []) {
+      applyCompletedPointsToFirstSprintCapacities(task);
+    }
+
+    tasks.firstSprintMemberCapacities = firstSprintMemberCapacities;
+
     let msg = await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, progressMessage);
     tasks.maxPath = (this.projectData.daysPerSprint ?? 7) * (this.projectData.pointsPerDay ?? 8);
     if (this.projectData.currentDayInSprint && this.projectData.currentDayInSprint > 1) {
@@ -1124,7 +1164,7 @@ export class Project {
     return msg;
   }
 
-  protected checkSuitabilityForPlanning(tasks: ProblemInfo): { suitable: Task[], completed: Task[], withError: { task: string, error: string }[], existing_assignments: boolean} {
+  protected checkSuitabilityForPlanning(tasks: ProblemInfo): { suitable: Task[], withError: { task: string, error: string }[], existing_assignments: boolean} {
     const suitable: Task[] = [];
     const completed: Task[] = [];
     const withError: { task: string, error: string }[] = [];
@@ -1159,7 +1199,8 @@ export class Project {
         suitable.push(task);
       }
     });
-    return { suitable, completed, withError, existing_assignments: existingAssignments };
+    tasks.completedTasks = completed;
+    return { suitable, withError, existing_assignments: existingAssignments };
   }
   
   private async sayInChat(message: string, sanitizedText: string, ctx: Context, chatId: number, edit_msg?: Message.TextMessage): Promise<Message.TextMessage> {
@@ -1223,14 +1264,6 @@ Available commands:
 /current sprint day - Set current sprint and current day in sprint
 /commits - Show new commits.
     `);
-  }
-
-  private isValidCommitSha(sha: string): boolean {
-    return /^[a-f0-9]{7,40}$/i.test(sha);
-  }
-
-  private isValidRepositoryFullName(repository: string): boolean {
-    return /^[^/\s]+\/[^/\s]+$/.test(repository);
   }
 
   private async handleCommits(ctx: Context, text: string): Promise<void> {
