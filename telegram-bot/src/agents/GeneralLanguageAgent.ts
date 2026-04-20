@@ -45,7 +45,7 @@ export class GeneralLanguageAgent extends LLM {
     super({ systemPrompt }, resolvedProvider);
   }
 
-  async askMessage(message: string, userPrompt: string): Promise<ILLMResponse> {
+  async askMessage(message: string, userPrompt: string = ''): Promise<ILLMResponse> {
     const fullPrompt = this.buildPrompt(message, userPrompt);
 
     // Use base class ask method with the updated context

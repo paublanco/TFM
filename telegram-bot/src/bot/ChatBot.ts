@@ -392,6 +392,7 @@ export class ChatBot {
     try {
       const me = await this.bot.telegram.getMe();
       this.botUsername = me.username;
+      Project.setTelegramClient(this.bot.telegram);
       logger.info('Bot info', { username: me.username, id: me.id });
     } catch (error) {
       logger.error('Failed to get bot info', { 

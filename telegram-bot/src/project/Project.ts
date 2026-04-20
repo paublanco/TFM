@@ -1,4 +1,4 @@
-import { Context } from 'telegraf';
+import { Context, Telegram } from 'telegraf';
 import { logger } from '../config/logger';
 import { env } from '../config/environment';
 import { ConfigAgent, UserSprintAvailabilityUpdate } from '../agents/ConfigAgent';
@@ -42,6 +42,7 @@ type GreedySolveResult = 'completed' | 'awaiting_confirmation';
 
 export class Project {
   private static readonly GREEDY_CONFIRMATION_TIMEOUT_MS = 5 * 60 * 1000;
+  private static telegramClient: Telegram | null = null;
 
   // Global configuration: project instances indexed by project id
   private static projectsById = new Map<number, Project>();
@@ -173,6 +174,22 @@ export class Project {
   }
 
   /**
+   * Configure Telegram client so project logic can send proactive messages
+   * without depending on a request Context (e.g. cron jobs).
+   */
+  static setTelegramClient(telegramClient: Telegram): void {
+    Project.telegramClient = telegramClient;
+  }
+
+  /**
+   * Trigger progress check for a chat from background jobs where no ctx exists.
+   */
+  static async checkProgressForChat(chatId: number): Promise<void> {
+    const project = await Project.getProject(chatId);
+    await project.checkProgress();
+  }
+
+  /**
    * Save the project data to disk
    */
   private async save(): Promise<void> {
@@ -182,6 +199,17 @@ export class Project {
     });
 
     await PersistenceService.saveProjectData(this.projectData);
+  }
+
+  /**
+   * Send proactive message to the project chat (requires Telegram client setup).
+   */
+  async sendProactiveMessage(message: string): Promise<Message.TextMessage> {
+    if (!Project.telegramClient) {
+      throw new Error('Telegram client not configured in Project. Call Project.setTelegramClient first.');
+    }
+
+    return await Project.telegramClient.sendMessage(this.projectData.id, message);
   }
 
   /**
@@ -1099,56 +1127,7 @@ export class Project {
       await this.sayInChat("Perfect, I'll keep existing assignments and complete the remaining planning.", sanitizedText, ctx, chatId, progressMessage);
     }
 
-    const projectMemberTrelloIds = new Set(
-      this.projectData.users
-        .map(user => user.trello?.id)
-        .filter((id): id is string => Boolean(id))
-    );
-    const capacityByMemberId = new Map<string, number>();
-    for (const user of this.projectData.users) {
-      if (user.trello?.id && typeof user.sprint_availability === 'number') {
-        capacityByMemberId.set(user.trello.id, user.sprint_availability);
-      }
-    }
-    tasks.members = tasks.members
-      .filter(member => projectMemberTrelloIds.has(member.trelloUsername))
-      .map(member => {
-        const configuredCapacity = capacityByMemberId.get(member.trelloUsername);
-        return configuredCapacity !== undefined
-          ? { ...member, capacity: configuredCapacity }
-          : member;
-      });
-
-    const currentSprint = this.projectData.currentSprint ?? 1;
-    const firstSprintMemberCapacities: Record<string, number> = Object.fromEntries(
-      tasks.members.map(member => [member.trelloUsername, member.capacity])
-    );
-
-    const applyCompletedPointsToFirstSprintCapacities = (task: Task): void => {
-      if (task.currentSprint !== currentSprint || task.completion <= 0) {
-        return;
-      }
-
-      const assignedMemberUsername = task.assigned?.trim();
-      if (!assignedMemberUsername || !(assignedMemberUsername in firstSprintMemberCapacities)) {
-        return;
-      }
-
-      firstSprintMemberCapacities[assignedMemberUsername] = Math.max(
-        0,
-        firstSprintMemberCapacities[assignedMemberUsername] - task.completion
-      );
-    };
-
-    for (const task of tasks.tasks) {
-      applyCompletedPointsToFirstSprintCapacities(task);
-    }
-
-    for (const task of tasks.completedTasks ?? []) {
-      applyCompletedPointsToFirstSprintCapacities(task);
-    }
-
-    tasks.firstSprintMemberCapacities = firstSprintMemberCapacities;
+    tasks.firstSprintMemberCapacities = await this.getFirstSprintCapacities(tasks);
 
     let msg = await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, progressMessage);
     tasks.maxPath = (this.projectData.daysPerSprint ?? 7) * (this.projectData.pointsPerDay ?? 8);
@@ -1203,18 +1182,21 @@ export class Project {
     return { suitable, withError, existing_assignments: existingAssignments };
   }
   
-  private async sayInChat(message: string, sanitizedText: string, ctx: Context, chatId: number, edit_msg?: Message.TextMessage): Promise<Message.TextMessage> {
+  private async sayInChat(message: string, sanitizedText: string = '', ctx?: Context, chatId?: number, edit_msg?: Message.TextMessage): Promise<Message.TextMessage> {
     const response = await this.languageAgent!.askMessage(
       message,
       sanitizedText
     );
 
     if (edit_msg) {
-      const res = await ctx.telegram.editMessageText(chatId, edit_msg.message_id, undefined, edit_msg.text + '\n\n' + response.content);
+      const res = await ctx!.telegram.editMessageText(chatId, edit_msg.message_id, undefined, edit_msg.text + '\n\n' + response.content);
       return res as Message.TextMessage;
     }
 
-    return await ctx.telegram.sendMessage(chatId, response.content);
+    if (ctx && chatId) {
+      return await ctx.telegram.sendMessage(chatId, response.content);
+    }
+    return await this.sendProactiveMessage(response.content);
   }
 
   /**
@@ -1347,8 +1329,8 @@ Available commands:
         updatedBy: ctx.from?.id
       });
     }
-
-    await ctx.reply(`Current progress updated: sprint ${sprint}, day ${day}.`);
+    await ctx.reply(`Current progress updated: sprint ${sprint}, day ${day}. The progress will be checked in a few moments.`);
+    setTimeout(() => this.checkProgress(), 1000);
   }
 
   private async handlePlanning(ctx: Context, chatId: number,): Promise<void> {
@@ -1373,4 +1355,127 @@ Available commands:
     }
   }
 
+  async checkProgress(): Promise<void> {
+    if (!this.languageAgent) {
+      await this.sendProactiveMessage('LLM is not configured for this project.');
+      return; 6
+    }
+
+    const configuredBoardName = this.projectData.trelloBoard?.trim();
+    if (!configuredBoardName) {
+      await this.sendProactiveMessage('The project has no Trello board configured. Please set it up first.');
+      return;
+    }
+
+    const trelloTasks = new TrelloTasks();
+    try {
+      await trelloTasks.initialize(configuredBoardName);
+      const tasks = await trelloTasks.getTasks();
+      const suitability = this.checkSuitabilityForPlanning(tasks);
+      if (suitability.withError.length > 0) {
+        await this.sayInChat(
+          "I've found some problems that must be fixed before I can generate a plan: \n" + suitability.withError.map(e => `- Task "${e.task}": ${e.error}`).join('\n') +
+          "\n\nPlease fix these issues in Trello and run the planification again.\nYou can answer this message to provide the fixings.");
+        return;
+      }
+
+      // Collect the names of completed tasks so that predecessor references to them can be dropped.
+      // Completed tasks are already done and must not be passed to the scheduler: they may lack a
+      // valid name or a positive estimate, both of which would cause GreedyProblemScheduler to throw.
+      const completedTaskNames = new Set(
+        (tasks.completedTasks ?? [])
+          .map(t => t.name)
+          .filter((name): name is string => name !== null)
+      );
+      // Replace the task list with only the suitable tasks, stripping any predecessor references
+      // that point to completed tasks (since those dependencies are already satisfied).
+      tasks.tasks = suitability.suitable.map(task => ({
+        ...task,
+        predecessors: task.predecessors.filter(p => !completedTaskNames.has(p))
+      }));
+      // Setup general info
+      tasks.firstSprintMemberCapacities = await this.getFirstSprintCapacities(tasks);
+      tasks.maxPath = (this.projectData.daysPerSprint ?? 7) * (this.projectData.pointsPerDay ?? 8);
+      if (this.projectData.currentDayInSprint && this.projectData.currentDayInSprint > 1) {
+        const remainingDays = (this.projectData.daysPerSprint ?? 7) - (this.projectData.currentDayInSprint - 1);
+        tasks.firstSprintMaxPath = remainingDays * (this.projectData.pointsPerDay ?? 8);
+      }
+
+      // First check if the current sprint is enough to finish the remaining work and the ones from previous sprints (if any)
+      const p1 = this.cloneProblemInfo(tasks)
+      p1.tasks = p1.tasks.filter(t => (t.currentSprint ?? 0) <= (this.projectData.currentSprint ?? 0));
+      let res = ProblemSolver.solveProblem(p1);
+      if (res.totalSprints == 1) { 
+        // TODO: tasks in previous sprints?
+        this.sayInChat(`Good morning team!According to the current progress, the remaining work can be finished within the current sprint (sprint ${this.projectData.currentSprint}). Keep up the good work!`);
+        return;
+      }
+      // If not possible, check if doing reassignments a single sprint is feasible
+      p1.tasks.forEach(task => task.assigned = null);
+      res = ProblemSolver.solveProblem(p1);
+      if (res.totalSprints == 1) {
+        this.sayInChat(`Good morning team! The remaining work can be finished within the current sprint (sprint ${this.projectData.currentSprint}) if we do some reassignments. I recommend reviewing the current task assignments and making adjustments to ensure we can meet the sprint goals`);
+        return;
+      }
+      // If not possible, check how many sprints are needed at minimum
+      tasks.tasks.forEach(task => task.assigned = null);
+      res = ProblemSolver.solveProblem(tasks);
+      this.sayInChat(`Good morning team! Based on the current progress the remaining work for the current sprint can not be finished within the current sprint. I've checked that we will need at least ${res.totalSprints} sprints to finish the project (including the current one). I recommend you to replan the project in order to have a valid planning`);
+
+    } finally {
+      await trelloTasks.close();
+    }
+  }
+
+  private async getFirstSprintCapacities(tasks: ProblemInfo): Promise<Record<string, number>> {
+    const projectMemberTrelloIds = new Set(
+      this.projectData.users
+        .map(user => user.trello?.id)
+        .filter((id): id is string => Boolean(id))
+    );
+    const capacityByMemberId = new Map<string, number>();
+    for (const user of this.projectData.users) {
+      if (user.trello?.id && typeof user.sprint_availability === 'number') {
+        capacityByMemberId.set(user.trello.id, user.sprint_availability);
+      }
+    }
+    tasks.members = tasks.members
+      .filter(member => projectMemberTrelloIds.has(member.trelloUsername))
+      .map(member => {
+        const configuredCapacity = capacityByMemberId.get(member.trelloUsername);
+        return configuredCapacity !== undefined
+          ? { ...member, capacity: configuredCapacity }
+          : member;
+      });
+
+    const currentSprint = this.projectData.currentSprint ?? 1;
+    const firstSprintMemberCapacities: Record<string, number> = Object.fromEntries(
+      tasks.members.map(member => [member.trelloUsername, member.capacity])
+    );
+
+    const applyCompletedPointsToFirstSprintCapacities = (task: Task): void => {
+      if (task.currentSprint !== currentSprint || task.completion <= 0) {
+        return;
+      }
+
+      const assignedMemberUsername = task.assigned?.trim();
+      if (!assignedMemberUsername || !(assignedMemberUsername in firstSprintMemberCapacities)) {
+        return;
+      }
+
+      firstSprintMemberCapacities[assignedMemberUsername] = Math.max(
+        0,
+        firstSprintMemberCapacities[assignedMemberUsername] - task.completion
+      );
+    };
+
+    for (const task of tasks.tasks) {
+      applyCompletedPointsToFirstSprintCapacities(task);
+    }
+
+    for (const task of tasks.completedTasks ?? []) {
+      applyCompletedPointsToFirstSprintCapacities(task);
+    }
+    return firstSprintMemberCapacities;
+  }
 }
