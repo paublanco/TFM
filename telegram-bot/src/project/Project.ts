@@ -16,6 +16,7 @@ import { Message } from '@telegraf/types';
 import { ProblemSolver } from '../utils/ProblemSolver';
 import { SprintsAgent } from '../agents/SprintsAgent';
 import { GitHubAgent } from '../agents/GitHubAgent';
+import { ProgressAgent } from '../agents/ProgressAgent';
 
 export interface MentionThreadMessage {
   chat_id: number;
@@ -37,6 +38,23 @@ interface PendingGreedyPlanConfirmation {
   progressMessage: Message.TextMessage;
 }
 
+export interface ProjectProgress {
+  currentSprint: number;
+  daysPerSprint: number;
+  currentDayInSprint: number;
+  maxSprints: number;
+  currentSprintTotalTasks:number;
+  currentSprintCompletedTasks: number;
+  currentSprintTotalPoints: number;
+  currentSprintCompletedPoints: number;
+  remainingTasksInPreviousSprints: number;
+  remainingPointsInPreviousSprints: number;
+
+  currentSprintFeasible: boolean;
+  currentSprintFeasibleWithReassignments?: boolean;
+  sprintsNeededToFinish?: number;
+}
+
 type GreedyPlanningState = 'idle' | 'running' | 'awaiting_confirmation';
 type GreedySolveResult = 'completed' | 'awaiting_confirmation';
 
@@ -54,6 +72,7 @@ export class Project {
   private planningAgent: PlanningAgent | null = null;
   private sprintsAgent: SprintsAgent | null = null;
   private githubAgent: GitHubAgent | null = null;
+  private progressAgent: ProgressAgent | null = null;
   // private pddlAgent: PDDLExtractorAgent | null = null;
   private languageAgent: GeneralLanguageAgent | null = null;
   private pendingGreedyPlanConfirmation: PendingGreedyPlanConfirmation | null = null;
@@ -78,12 +97,14 @@ export class Project {
       this.planningAgent = new PlanningAgent(config);
       this.sprintsAgent = new SprintsAgent(config);
       this.githubAgent = new GitHubAgent(config);
+      this.progressAgent = new ProgressAgent(config);
       // this.pddlAgent = new PDDLExtractorAgent(config);
       this.languageAgent = new GeneralLanguageAgent(config);
 
       logger.debug('Project agents initialized', {
         projectId: projectData.id,
-        hasGitHubAgent: this.githubAgent !== null
+        hasGitHubAgent: this.githubAgent !== null,
+        hasProgressAgent: this.progressAgent !== null
       });
     }
 
@@ -132,6 +153,7 @@ export class Project {
         const newProjectData: ProjectData = {
           id: chatId,
           phase: 'config',
+          maxSprints: undefined,
           users: []
         };
         project = new Project(newProjectData);
@@ -613,10 +635,20 @@ export class Project {
 
       let configurationUpdated = false;
       if (response.configurationUpdates) {
-        const { trelloBoard, daysPerSprint, pointsPerDay, userSprintAvailability } = response.configurationUpdates;
+        const { trelloBoard, githubRepository, maxSprints, daysPerSprint, pointsPerDay, userSprintAvailability } = response.configurationUpdates;
 
         if (trelloBoard !== undefined && trelloBoard !== this.projectData.trelloBoard) {
           this.projectData.trelloBoard = trelloBoard;
+          configurationUpdated = true;
+        }
+
+        if (githubRepository !== undefined && githubRepository !== this.projectData.githubRepository) {
+          this.projectData.githubRepository = githubRepository;
+          configurationUpdated = true;
+        }
+
+        if (maxSprints !== undefined && maxSprints !== this.projectData.maxSprints) {
+          this.projectData.maxSprints = maxSprints;
           configurationUpdated = true;
         }
 
@@ -1356,7 +1388,7 @@ Available commands:
   }
 
   async checkProgress(): Promise<void> {
-    if (!this.languageAgent) {
+    if (!this.progressAgent) {
       await this.sendProactiveMessage('LLM is not configured for this project.');
       return; 6
     }
@@ -1401,27 +1433,49 @@ Available commands:
         tasks.firstSprintMaxPath = remainingDays * (this.projectData.pointsPerDay ?? 8);
       }
 
+      const completedCurrent = tasks.tasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0) && (t.completion >= t.estimate || t.dueComplete === true));
+      const progress: ProjectProgress = {
+        currentSprint: this.projectData.currentSprint ?? 1,
+        daysPerSprint: this.projectData.daysPerSprint ?? 7,
+        currentDayInSprint: this.projectData.currentDayInSprint ?? 1,
+        maxSprints: this.projectData.maxSprints ?? 10,
+        currentSprintTotalTasks: tasks.tasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0)).length,
+        currentSprintCompletedTasks: tasks.tasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0) && (t.completion >= t.estimate || t.dueComplete === true)).length,
+        currentSprintTotalPoints: tasks.tasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0)).reduce((sum, t) => sum + t.estimate, 0),
+        currentSprintCompletedPoints: tasks.tasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0) && (t.completion >= t.estimate || t.dueComplete === true)).reduce((sum, t) => sum + t.completion, 0),
+        remainingTasksInPreviousSprints: tasks.tasks.filter(t => (t.currentSprint ?? 0) < (this.projectData.currentSprint ?? 0)).length,
+        remainingPointsInPreviousSprints: tasks.tasks.filter(t => (t.currentSprint ?? 0) < (this.projectData.currentSprint ?? 0)).reduce((sum, t) => sum + t.estimate, 0),
+        currentSprintFeasible: true
+      }
+
+      console.log('Project progress info:', progress);
+
       // First check if the current sprint is enough to finish the remaining work and the ones from previous sprints (if any)
       const p1 = this.cloneProblemInfo(tasks)
       p1.tasks = p1.tasks.filter(t => (t.currentSprint ?? 0) <= (this.projectData.currentSprint ?? 0));
       let res = ProblemSolver.solveProblem(p1);
       if (res.totalSprints == 1) { 
-        // TODO: tasks in previous sprints?
-        this.sayInChat(`Good morning team!According to the current progress, the remaining work can be finished within the current sprint (sprint ${this.projectData.currentSprint}). Keep up the good work!`);
+        const progressMessage = await this.progressAgent.askProgress(progress);
+        await this.sayInChat(progressMessage.content);
         return;
       }
+      progress.currentSprintFeasible = false;
       // If not possible, check if doing reassignments a single sprint is feasible
       p1.tasks.forEach(task => task.assigned = null);
       res = ProblemSolver.solveProblem(p1);
       if (res.totalSprints == 1) {
-        this.sayInChat(`Good morning team! The remaining work can be finished within the current sprint (sprint ${this.projectData.currentSprint}) if we do some reassignments. I recommend reviewing the current task assignments and making adjustments to ensure we can meet the sprint goals`);
+        progress.currentSprintFeasibleWithReassignments = true;
+        const progressMessage = await this.progressAgent.askProgress(progress);
+        await this.sayInChat(progressMessage.content);
         return;
       }
+      progress.currentSprintFeasibleWithReassignments = false;
       // If not possible, check how many sprints are needed at minimum
       tasks.tasks.forEach(task => task.assigned = null);
       res = ProblemSolver.solveProblem(tasks);
-      this.sayInChat(`Good morning team! Based on the current progress the remaining work for the current sprint can not be finished within the current sprint. I've checked that we will need at least ${res.totalSprints} sprints to finish the project (including the current one). I recommend you to replan the project in order to have a valid planning`);
-
+      progress.sprintsNeededToFinish = res.totalSprints + (this.projectData.currentSprint ?? 1) - 1;
+      const progressMessage = await this.progressAgent.askProgress(progress);
+      await this.sayInChat(progressMessage.content);
     } finally {
       await trelloTasks.close();
     }
