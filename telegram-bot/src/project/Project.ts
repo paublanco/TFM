@@ -14,6 +14,7 @@ import { LLMThreadHistoryMessage } from '../llm/LLM';
 import { ProblemInfo, Task, TrelloTasks } from '../utils/TrelloTasks';
 import { Message } from '@telegraf/types';
 import { ProblemSolver } from '../utils/ProblemSolver';
+import { getTaskRemainingWork } from '../utils/TaskWork';
 import { SprintsAgent } from '../agents/SprintsAgent';
 import { GitHubAgent } from '../agents/GitHubAgent';
 import { ProgressAgent } from '../agents/ProgressAgent';
@@ -1449,7 +1450,7 @@ Available commands:
         currentSprintTotalPoints: tasks.allTasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0)).reduce((sum, t) => sum + t.estimate, 0),
         currentSprintCompletedPoints: tasks.allTasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0)).reduce((sum, t) => sum + t.completion, 0),
         remainingTasksInPreviousSprints: tasks.pendingTasks.filter(t => (t.currentSprint ?? 0) < (this.projectData.currentSprint ?? 0)).length,
-        remainingPointsInPreviousSprints: tasks.pendingTasks.filter(t => (t.currentSprint ?? 0) < (this.projectData.currentSprint ?? 0)).reduce((sum, t) => sum + t.estimate - t.completion, 0),
+        remainingPointsInPreviousSprints: tasks.pendingTasks.filter(t => (t.currentSprint ?? 0) < (this.projectData.currentSprint ?? 0)).reduce((sum, t) => sum + getTaskRemainingWork(t), 0),
         currentSprintFeasible: true
       }
 
@@ -1459,7 +1460,7 @@ Available commands:
       const p1 = this.cloneProblemInfo(tasks)
       p1.pendingTasks = p1.pendingTasks.filter(t => (t.currentSprint ?? 0) <= (this.projectData.currentSprint ?? 0));
       let res = ProblemSolver.solveProblem(p1);
-      if (res.totalSprints == 1) { 
+      if (res.totalSprints <= 1) { 
         const progressMessage = await this.progressAgent.askProgress(progress, commitMsg);
         await this.sayInChat(progressMessage.content);
         return;

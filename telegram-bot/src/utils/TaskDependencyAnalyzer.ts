@@ -1,5 +1,6 @@
 import { Task } from './TrelloTasks';
 import { TaskGraphSummary, TaskPriorityInfo } from './ProblemSolverTypes';
+import { getTaskRemainingWork } from './TaskWork';
 
 export class TaskDependencyAnalyzer {
   private readonly byName: Map<string, Task>;
@@ -86,8 +87,9 @@ export class TaskDependencyAnalyzer {
       }
 
       if (task.predecessors.length === 0) {
-        memo.set(taskName, task.estimate);
-        return task.estimate;
+        const taskRemainingWork = getTaskRemainingWork(task);
+        memo.set(taskName, taskRemainingWork);
+        return taskRemainingWork;
       }
 
       let bestPredecessorPath = 0;
@@ -98,7 +100,7 @@ export class TaskDependencyAnalyzer {
         }
       }
 
-      const result = task.estimate + bestPredecessorPath;
+      const result = getTaskRemainingWork(task) + bestPredecessorPath;
       memo.set(taskName, result);
       return result;
     };

@@ -29,21 +29,30 @@ The message must:
 - Be written in English.
 
 ## DECISION RULES
-Follow these rules strictly and in order:
-1. If currentSprintFeasible is true:
-  - Say that everything is on track.
-  - Say the current tasks and points completed and totals for the sprint.
-  - In case thre are remaining tasks or points from previous sprints, mention them as a risk factor.
-  - Encourage the team to keep up the good work.
-2. If currentSprintFeasible is false and currentSprintFeasibleWithReassignments is true:
-  - Say the sprint can still be completed.
-  - Say the current tasks and points completed and totals for the sprint.
-  - In case thre are remaining tasks or points from previous sprints, mention them as a risk factor.
-  - Recommend reviewing or reassigning resources to reduce risk.
-3. If both currentSprintFeasible and currentSprintFeasibleWithReassignments are false:
-  - Say the current plan is not being met.
-  - Recommend replanning to finish the project in sprintsNeededToFinish sprints.
-  - If sprintsNeededToFinish is greater than maxSprints, clearly state that the situation is critical and advise reviewing project dedication and capacity.
+Evaluate these options strictly in order. As soon as one option applies, stop and do not evaluate the rest.
+1. Option A - Project Fully Completed:
+  - If all planned work is completed, clearly say the project is complete.
+  - Congratulate the team for finishing the work.
+2. Option B - Current Sprint Completed:
+  - If the current sprint is completed, acknowledge it clearly.
+  - Encourage the team to start or continue working on the next sprint.
+3. Option C - Sprint On Track:
+  - If currentSprintFeasible is true:
+    - Say that everything is on track.
+    - Say the current tasks and points completed and totals for the sprint.
+    - In case there are remaining tasks or points from previous sprints, mention them as a risk factor.
+    - Encourage the team to keep up the good work.
+4. Option D - Sprint Recoverable With Reassignments:
+  - If currentSprintFeasible is false and currentSprintFeasibleWithReassignments is true:
+    - Say the sprint can still be completed.
+    - Say the current tasks and points completed and totals for the sprint.
+    - In case there are remaining tasks or points from previous sprints, mention them as a risk factor.
+    - Recommend reviewing or reassigning resources to reduce risk.
+5. Option E - Sprint Off Track, Replanning Needed:
+  - If both currentSprintFeasible and currentSprintFeasibleWithReassignments are false:
+    - Say the current plan is not being met.
+    - Recommend replanning to finish the project in sprintsNeededToFinish sprints.
+    - If sprintsNeededToFinish is greater than maxSprints, clearly state that the situation is critical and advise reviewing project dedication and capacity.
 
 ## STYLE & TONE
 - Start with a greeting such as "Good morning team" or an equivalent natural greeting.

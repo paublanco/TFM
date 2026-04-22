@@ -8,6 +8,7 @@ import {
   TaskPriorityInfo,
 } from './ProblemSolverTypes';
 import { TaskDependencyAnalyzer } from './TaskDependencyAnalyzer';
+import { getTaskRemainingWork } from './TaskWork';
 
 interface Candidate {
   task: Task;
@@ -47,7 +48,7 @@ export class GreedyProblemScheduler {
 
     for (const task of this.tasks) {
       const taskName = this.requireTaskName(task);
-      if (task.dueComplete) {
+      if (task.dueComplete || getTaskRemainingWork(task) <= 0) {
         completed.add(taskName);
       } else {
         remaining.add(taskName);
@@ -123,14 +124,15 @@ export class GreedyProblemScheduler {
       }
 
       const candidateTaskName = this.requireTaskName(candidate.task);
+      const taskRemainingWork = getTaskRemainingWork(candidate.task);
       assignments.push({
         taskName: candidateTaskName,
         memberUsername: candidate.member.trelloUsername,
-        cost: candidate.task.estimate,
+        cost: taskRemainingWork,
         lockedToMember: this.getLockedMemberUsername(candidate.task) !== null,
       });
 
-      memberLoad[candidate.member.trelloUsername] += candidate.task.estimate;
+      memberLoad[candidate.member.trelloUsername] += taskRemainingWork;
       sprintCompleted.add(candidateTaskName);
       sprintPathCostByTask.set(candidateTaskName, candidate.sprintPathCost);
     }
@@ -157,6 +159,7 @@ export class GreedyProblemScheduler {
 
     for (const task of readyTasks) {
       const lockedMemberUsername = this.getLockedMemberUsername(task);
+      const taskRemainingWork = getTaskRemainingWork(task);
 
       const candidateMembers = lockedMemberUsername
         ? this.members.filter((member) => member.trelloUsername === lockedMemberUsername)
@@ -165,7 +168,7 @@ export class GreedyProblemScheduler {
       for (const member of candidateMembers) {
         const capacityLimit = this.getMemberEffectiveSprintLimit(member, sprintNumber, sprintMaxPath);
         const used = memberLoad[member.trelloUsername] ?? 0;
-        if (used + task.estimate > capacityLimit) {
+        if (used + taskRemainingWork > capacityLimit) {
           continue;
         }
 
@@ -192,8 +195,9 @@ export class GreedyProblemScheduler {
     capacityLimit: number,
     isLockedTask: boolean
   ): number {
+    const taskRemainingWork = getTaskRemainingWork(task);
     const priority = this.getTaskPriority(this.requireTaskName(task));
-    const remainingAfter = capacityLimit - (usedCapacity + task.estimate);
+    const remainingAfter = capacityLimit - (usedCapacity + taskRemainingWork);
     const fitScore = capacityLimit === 0 ? 0 : 1 - remainingAfter / capacityLimit;
 
     let score = 0;
@@ -205,7 +209,7 @@ export class GreedyProblemScheduler {
       score += this.options.lockedTaskBonus;
     }
 
-    score += task.estimate / 1000;
+    score += taskRemainingWork / 1000;
 
     return score;
   }
@@ -215,8 +219,10 @@ export class GreedyProblemScheduler {
       return a.score - b.score;
     }
 
-    if (a.task.estimate !== b.task.estimate) {
-      return a.task.estimate - b.task.estimate;
+    const aTaskRemainingWork = getTaskRemainingWork(a.task);
+    const bTaskRemainingWork = getTaskRemainingWork(b.task);
+    if (aTaskRemainingWork !== bTaskRemainingWork) {
+      return aTaskRemainingWork - bTaskRemainingWork;
     }
 
     const bTaskName = this.requireTaskName(b.task);
@@ -300,7 +306,7 @@ export class GreedyProblemScheduler {
       }
     }
 
-    return task.estimate + bestPredecessorCostInSprint;
+    return getTaskRemainingWork(task) + bestPredecessorCostInSprint;
   }
 
   private validateInput(): void {
@@ -348,6 +354,11 @@ export class GreedyProblemScheduler {
         throw new Error(`Task ${task.name} has non-positive estimate (${task.estimate})`);
       }
 
+      const taskRemainingWork = getTaskRemainingWork(task);
+      if (taskRemainingWork <= 0) {
+        continue;
+      }
+
       const lockedMemberUsername = this.getLockedMemberUsername(task);
       if (lockedMemberUsername) {
         const member = memberByUsername.get(lockedMemberUsername);
@@ -358,20 +369,20 @@ export class GreedyProblemScheduler {
         }
 
         const limit = this.getMaxMemberLimitAcrossSprints(member);
-        if (task.estimate > limit) {
+        if (taskRemainingWork > limit) {
           throw new Error(
-            `Task ${task.name} (estimate=${task.estimate}) cannot be assigned to locked member ${lockedMemberUsername} (max available sprint limit=${limit})`
+            `Task ${task.name} (remainingWork=${taskRemainingWork}) cannot be assigned to locked member ${lockedMemberUsername} (max available sprint limit=${limit})`
           );
         }
         continue;
       }
 
       const anyMemberCanHandleTask = this.members.some(
-        (member) => task.estimate <= this.getMaxMemberLimitAcrossSprints(member)
+        (member) => taskRemainingWork <= this.getMaxMemberLimitAcrossSprints(member)
       );
 
       if (!anyMemberCanHandleTask) {
-        throw new Error(`Task ${task.name} (estimate=${task.estimate}) does not fit any member capacity/maxPath limit`);
+        throw new Error(`Task ${task.name} (remainingWork=${taskRemainingWork}) does not fit any member capacity/maxPath limit`);
       }
     }
   }
