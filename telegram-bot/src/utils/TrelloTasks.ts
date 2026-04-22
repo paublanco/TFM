@@ -29,8 +29,9 @@ export interface Member {
 }
 
 export interface ProblemInfo {
-  tasks: Task[];
-  completedTasks?: Task[];
+  pendingTasks: Task[];
+  completedTasks: Task[];
+  allTasks: Task[];
   members: Member[];
   maxPath?: number;
   firstSprintMaxPath?: number;
@@ -387,7 +388,12 @@ export class TrelloTasks {
       capacity: 0
     }));
 
-    return { tasks, members };
+    return {
+      allTasks: tasks,
+      pendingTasks: tasks.filter(t => !t.dueComplete),
+      completedTasks: tasks.filter(t => t.dueComplete),
+      members
+    };
   }
 
   /**
@@ -463,7 +469,7 @@ export class TrelloTasks {
           const taskName = performMatch[1];
           const memberUsername = performMatch[2];
 
-          const task = problemInfo.tasks.find(t => t.name === taskName);
+          const task = problemInfo.pendingTasks.find(t => t.name === taskName);
           if (!task) {
             logger.warn(`Task not found: ${taskName}`);
             continue;
@@ -913,7 +919,7 @@ export class TrelloTasks {
       await trelloTasks.initialize(boardName);
       console.log("Geting tasks...");
       const tasks = await trelloTasks.getTasks();
-      tasks.tasks.forEach(task => task.assigned = null); // ignore current assignments for testing
+      tasks.pendingTasks.forEach(task => task.assigned = null); // ignore current assignments for testing
       tasks.maxPath = 16;
       console.log("Tasks: ", tasks);
       const res = ProblemSolver.solveProblem(tasks);

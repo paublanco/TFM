@@ -25,7 +25,7 @@ export class GreedyProblemScheduler {
 
   constructor(problem: ProblemInfo, options?: Partial<SchedulerOptions>) {
     const resolvedMaxPath = options?.maxPath ?? problem.maxPath;
-    this.tasks = [...problem.tasks];
+    this.tasks = [...problem.pendingTasks];
     this.members = [...problem.members];
     this.options = {
       ...DEFAULT_SCHEDULER_OPTIONS,

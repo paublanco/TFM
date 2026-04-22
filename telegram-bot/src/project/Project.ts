@@ -900,7 +900,7 @@ export class Project {
       );
       // Replace the task list with only the suitable tasks, stripping any predecessor references
       // that point to completed tasks (since those dependencies are already satisfied).
-      tasks.tasks = suitability.suitable.map(task => ({
+      tasks.pendingTasks = suitability.suitable.map(task => ({
         ...task,
         predecessors: task.predecessors.filter(p => !completedTaskNames.has(p))
       }));
@@ -1135,7 +1135,12 @@ export class Project {
         predecessors: [...task.predecessors],
         currentMemberIds: [...task.currentMemberIds]
       })),
-      tasks: problem.tasks.map(task => ({
+      pendingTasks: problem.pendingTasks.map(task => ({
+        ...task,
+        predecessors: [...task.predecessors],
+        currentMemberIds: [...task.currentMemberIds]
+      })),
+      allTasks: problem.allTasks.map(task => ({
         ...task,
         predecessors: [...task.predecessors],
         currentMemberIds: [...task.currentMemberIds]
@@ -1153,7 +1158,7 @@ export class Project {
     trelloTasks: TrelloTasks
   ): Promise<Message.TextMessage> {
     if (assignmentDecision === 'ignore') {
-      tasks.tasks.forEach(task => task.assigned = null);
+      tasks.pendingTasks.forEach(task => task.assigned = null);
       await this.sayInChat("I'll ignore the existing assignments and generate a new plan from scratch.", sanitizedText, ctx, chatId, progressMessage);
     } else if (assignmentDecision === 'keep') {
       await this.sayInChat("Perfect, I'll keep existing assignments and complete the remaining planning.", sanitizedText, ctx, chatId, progressMessage);
@@ -1161,7 +1166,7 @@ export class Project {
 
     tasks.firstSprintMemberCapacities = await this.getFirstSprintCapacities(tasks);
 
-    let msg = await this.sayInChat(`Everything looks ok. I've found ${tasks.tasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, progressMessage);
+    let msg = await this.sayInChat(`Everything looks ok. I've found ${tasks.pendingTasks.length} tasks. I'll try to compute a plan for them.`, sanitizedText, ctx, chatId, progressMessage);
     tasks.maxPath = (this.projectData.daysPerSprint ?? 7) * (this.projectData.pointsPerDay ?? 8);
     if (this.projectData.currentDayInSprint && this.projectData.currentDayInSprint > 1) {
       const remainingDays = (this.projectData.daysPerSprint ?? 7) - (this.projectData.currentDayInSprint - 1);
@@ -1177,16 +1182,10 @@ export class Project {
 
   protected checkSuitabilityForPlanning(tasks: ProblemInfo): { suitable: Task[], withError: { task: string, error: string }[], existing_assignments: boolean} {
     const suitable: Task[] = [];
-    const completed: Task[] = [];
     const withError: { task: string, error: string }[] = [];
     let existingAssignments = false;
-    tasks.tasks.forEach(task => { 
+    tasks.pendingTasks.forEach(task => { 
       // Completed tasks can be ignored
-      if (task.dueComplete) {
-        completed.push(task);
-        return;
-      }
-
       let exclude = false;
       // All tasks must have a suitable prefix
       if (!task.name) {
@@ -1200,7 +1199,7 @@ export class Project {
       }
       // All predecessors must exist in the list
       for (const predecessor of task.predecessors) {
-        if (!tasks.tasks.find(t => t.name === predecessor)) {
+        if (!tasks.allTasks.find(t => t.name === predecessor)) {
           withError.push({ task: task.name ?? task.fullName, error: `Predecessor ${predecessor} not found` });
           exclude = true;
         }
@@ -1210,7 +1209,6 @@ export class Project {
         suitable.push(task);
       }
     });
-    tasks.completedTasks = completed;
     return { suitable, withError, existing_assignments: existingAssignments };
   }
   
@@ -1362,7 +1360,7 @@ Available commands:
       });
     }
     await ctx.reply(`Current progress updated: sprint ${sprint}, day ${day}. The progress will be checked in a few moments.`);
-    setTimeout(() => this.checkProgress(), 1000);
+    setTimeout(() => this.checkProgress(), 100);
   }
 
   private async handlePlanning(ctx: Context, chatId: number,): Promise<void> {
@@ -1421,7 +1419,7 @@ Available commands:
       );
       // Replace the task list with only the suitable tasks, stripping any predecessor references
       // that point to completed tasks (since those dependencies are already satisfied).
-      tasks.tasks = suitability.suitable.map(task => ({
+      tasks.pendingTasks = suitability.suitable.map(task => ({
         ...task,
         predecessors: task.predecessors.filter(p => !completedTaskNames.has(p))
       }));
@@ -1433,18 +1431,17 @@ Available commands:
         tasks.firstSprintMaxPath = remainingDays * (this.projectData.pointsPerDay ?? 8);
       }
 
-      const completedCurrent = tasks.tasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0) && (t.completion >= t.estimate || t.dueComplete === true));
       const progress: ProjectProgress = {
         currentSprint: this.projectData.currentSprint ?? 1,
         daysPerSprint: this.projectData.daysPerSprint ?? 7,
         currentDayInSprint: this.projectData.currentDayInSprint ?? 1,
         maxSprints: this.projectData.maxSprints ?? 10,
-        currentSprintTotalTasks: tasks.tasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0)).length,
-        currentSprintCompletedTasks: tasks.tasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0) && (t.completion >= t.estimate || t.dueComplete === true)).length,
-        currentSprintTotalPoints: tasks.tasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0)).reduce((sum, t) => sum + t.estimate, 0),
-        currentSprintCompletedPoints: tasks.tasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0) && (t.completion >= t.estimate || t.dueComplete === true)).reduce((sum, t) => sum + t.completion, 0),
-        remainingTasksInPreviousSprints: tasks.tasks.filter(t => (t.currentSprint ?? 0) < (this.projectData.currentSprint ?? 0)).length,
-        remainingPointsInPreviousSprints: tasks.tasks.filter(t => (t.currentSprint ?? 0) < (this.projectData.currentSprint ?? 0)).reduce((sum, t) => sum + t.estimate, 0),
+        currentSprintTotalTasks: tasks.allTasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0)).length,
+        currentSprintCompletedTasks: tasks.completedTasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0)).length,
+        currentSprintTotalPoints: tasks.allTasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0)).reduce((sum, t) => sum + t.estimate, 0),
+        currentSprintCompletedPoints: tasks.allTasks.filter(t => (t.currentSprint ?? 0) === (this.projectData.currentSprint ?? 0)).reduce((sum, t) => sum + t.completion, 0),
+        remainingTasksInPreviousSprints: tasks.pendingTasks.filter(t => (t.currentSprint ?? 0) < (this.projectData.currentSprint ?? 0)).length,
+        remainingPointsInPreviousSprints: tasks.pendingTasks.filter(t => (t.currentSprint ?? 0) < (this.projectData.currentSprint ?? 0)).reduce((sum, t) => sum + t.estimate - t.completion, 0),
         currentSprintFeasible: true
       }
 
@@ -1452,7 +1449,7 @@ Available commands:
 
       // First check if the current sprint is enough to finish the remaining work and the ones from previous sprints (if any)
       const p1 = this.cloneProblemInfo(tasks)
-      p1.tasks = p1.tasks.filter(t => (t.currentSprint ?? 0) <= (this.projectData.currentSprint ?? 0));
+      p1.pendingTasks = p1.pendingTasks.filter(t => (t.currentSprint ?? 0) <= (this.projectData.currentSprint ?? 0));
       let res = ProblemSolver.solveProblem(p1);
       if (res.totalSprints == 1) { 
         const progressMessage = await this.progressAgent.askProgress(progress);
@@ -1461,7 +1458,7 @@ Available commands:
       }
       progress.currentSprintFeasible = false;
       // If not possible, check if doing reassignments a single sprint is feasible
-      p1.tasks.forEach(task => task.assigned = null);
+      p1.pendingTasks.forEach(task => task.assigned = null);
       res = ProblemSolver.solveProblem(p1);
       if (res.totalSprints == 1) {
         progress.currentSprintFeasibleWithReassignments = true;
@@ -1471,7 +1468,7 @@ Available commands:
       }
       progress.currentSprintFeasibleWithReassignments = false;
       // If not possible, check how many sprints are needed at minimum
-      tasks.tasks.forEach(task => task.assigned = null);
+      tasks.pendingTasks.forEach(task => task.assigned = null);
       res = ProblemSolver.solveProblem(tasks);
       progress.sprintsNeededToFinish = res.totalSprints + (this.projectData.currentSprint ?? 1) - 1;
       const progressMessage = await this.progressAgent.askProgress(progress);
@@ -1523,7 +1520,7 @@ Available commands:
       );
     };
 
-    for (const task of tasks.tasks) {
+    for (const task of tasks.pendingTasks) {
       applyCompletedPointsToFirstSprintCapacities(task);
     }
 
