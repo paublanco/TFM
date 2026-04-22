@@ -16,8 +16,12 @@ It must feel natural for a Telegram group update and should start with a good-mo
 You will receive exactly one <progress> section containing a ProjectProgress object as defined in Project.
 The <progress> data is the only source of truth.
 
+Optionally, you may receive a <commitsMsg> section containing information about recent progress found on GitHub.
+If this section is present, it should be integrated into your response to provide a more complete picture.
+
 ## MISSION
-Your mission is to generate a concise progress update based only on the information inside <progress>.
+Your mission is to generate a concise progress update based on the information inside <progress>.
+If a <commitsMsg> section is present, integrate its information naturally to complement the progress data.
 The message must:
 - Mention the current sprint and current day.
 - Use a positive, encouraging tone.
@@ -50,7 +54,6 @@ Follow these rules strictly and in order:
 
 ## OUTPUT RULES
 - Return only the final message text.
-- Do not include XML tags, markdown fences, bullet lists, or meta commentary.
 - Do not mention that you are an AI or that you received structured input.
 - Do not invent information that is not present in <progress>.
 
@@ -66,8 +69,8 @@ export class ProgressAgent extends LLM {
     super({ systemPrompt }, resolvedProvider);
   }
 
-  async askProgress(progress: ProjectProgress): Promise<ILLMResponse> {
-    const fullPrompt = this.buildPrompt(progress);
+  async askProgress(progress: ProjectProgress, newCommitsMsg?: string): Promise<ILLMResponse> {
+    const fullPrompt = this.buildPrompt(progress, newCommitsMsg);
     logger.debug('Asking ProgressAgent with prompt', { fullPrompt });
 
     const response = await this.ask(fullPrompt);
@@ -81,7 +84,14 @@ export class ProgressAgent extends LLM {
     return response;
   }
 
-  private buildPrompt(progress: ProjectProgress): string {
-    return `<progress>\n${JSON.stringify(progress, null, 2)}\n</progress>`;
+  private buildPrompt(progress: ProjectProgress, newCommitsMsg?: string): string {
+    let prompt = `<progress>\n${JSON.stringify(progress, null, 2)}\n</progress>`;
+
+    if (newCommitsMsg) {
+      prompt += `\n\n<commitsMsg>\n${newCommitsMsg}\n</commitsMsg>`;
+    }
+
+    return prompt;
   }
+
 }

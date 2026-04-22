@@ -814,6 +814,19 @@ export class Project {
     return `<thread_history>\n${serializedHistory}\n</thread_history>\n\n<current_message>\n${prompt}\n</current_message>`;
   }
 
+  private async saveGitHubLastCommitSha(lastCommitSha: string | undefined, source: string): Promise<void> {
+    if (!lastCommitSha || lastCommitSha === this.projectData.githubLastCommitSha) {
+      return;
+    }
+
+    this.projectData.githubLastCommitSha = lastCommitSha;
+    await this.save();
+    logger.info(`Updated githubLastCommitSha from ${source}`, {
+      chatId: this.projectData.id,
+      githubLastCommitSha: lastCommitSha
+    });
+  }
+
   private async handleGitHubIntention(
     ctx: Context,
     chatId: number,
@@ -835,15 +848,7 @@ export class Project {
     try {
       const promptWithContext = this.buildThreadContextTextForPrompt(sanitizedText, threadHistory);
       response = await this.githubAgent.ask(promptWithContext, this.projectData);
-
-      if (response.githubLastCommitSha && response.githubLastCommitSha !== this.projectData.githubLastCommitSha) {
-        this.projectData.githubLastCommitSha = response.githubLastCommitSha;
-        await this.save();
-        logger.info('Updated githubLastCommitSha from GitHub intention response', {
-          chatId: this.projectData.id,
-          githubLastCommitSha: response.githubLastCommitSha
-        });
-      }
+      await this.saveGitHubLastCommitSha(response.githubLastCommitSha, 'GitHub intention response');
     } finally {
       if (workingMessage) {
         await this.deleteMessageSafe(ctx, chatId, workingMessage.message_id);
@@ -1278,27 +1283,26 @@ Available commands:
     `);
   }
 
-  private async handleCommits(ctx: Context, text: string): Promise<void> {
-    const userPrompt = text.trim().length > 0
-      ? text
+  private async handleCommits(ctx?: Context, text?: string): Promise<string> {
+    const userPrompt = (text ?? '').trim().length > 0
+      ? text!
       : "Analyze GitHub commits since the last reviewed commit (githubLastCommitSha) and propose follow-up actions for Trello tasks. Return a clear and concise output with exactly these sections: 1) Commits: a bullet list of relevant commits, each including at least the commit message. 2) Modified tasks (proposal): a bullet list of tasks to update, each including only current points, proposed points, and completion status (completed or not completed). If any changes are proposed, finish with a final message saying the user can modify the tasks in Trello or ask the bot to perform the changes by replying to the current message. If no task changes are needed, omit that final message.";
 
     if (!this.githubAgent) {
-      await ctx.reply("LLM is not configured");
-      return;
+      if (ctx) {
+        await ctx.reply("LLM is not configured");
+      }
+      return '';
     }
 
     const response = await this.githubAgent.ask(userPrompt, this.projectData);
-    if (response.githubLastCommitSha && response.githubLastCommitSha !== this.projectData.githubLastCommitSha) {
-      this.projectData.githubLastCommitSha = response.githubLastCommitSha;
-      await this.save();
-      logger.info('Updated githubLastCommitSha from /commits response', {
-        chatId: this.projectData.id,
-        githubLastCommitSha: response.githubLastCommitSha
-      });
+    await this.saveGitHubLastCommitSha(response.githubLastCommitSha, '/commits response');
+
+    if (ctx) {
+      await ctx.reply(response.userMessage);
     }
 
-    await ctx.reply(response.userMessage);
+    return response.userMessage;
   }
 
 
@@ -1386,6 +1390,10 @@ Available commands:
   }
 
   async checkProgress(): Promise<void> {
+    // First check for new commits
+    const commitPrompt = "Analyze GitHub commits since the last reviewed commit (githubLastCommitSha) and update progress of the Trello Tasks accordingly. Return a clear and concise output indicating how many new commits have been found and what changes have been made in the Trello board.";
+    const commitMsg = await this.handleCommits(undefined, commitPrompt);
+    // Then inform about the progress
     if (!this.progressAgent) {
       await this.sendProactiveMessage('LLM is not configured for this project.');
       return; 6
@@ -1452,7 +1460,7 @@ Available commands:
       p1.pendingTasks = p1.pendingTasks.filter(t => (t.currentSprint ?? 0) <= (this.projectData.currentSprint ?? 0));
       let res = ProblemSolver.solveProblem(p1);
       if (res.totalSprints == 1) { 
-        const progressMessage = await this.progressAgent.askProgress(progress);
+        const progressMessage = await this.progressAgent.askProgress(progress, commitMsg);
         await this.sayInChat(progressMessage.content);
         return;
       }
@@ -1462,7 +1470,7 @@ Available commands:
       res = ProblemSolver.solveProblem(p1);
       if (res.totalSprints == 1) {
         progress.currentSprintFeasibleWithReassignments = true;
-        const progressMessage = await this.progressAgent.askProgress(progress);
+        const progressMessage = await this.progressAgent.askProgress(progress, commitMsg);
         await this.sayInChat(progressMessage.content);
         return;
       }
@@ -1471,7 +1479,7 @@ Available commands:
       tasks.pendingTasks.forEach(task => task.assigned = null);
       res = ProblemSolver.solveProblem(tasks);
       progress.sprintsNeededToFinish = res.totalSprints + (this.projectData.currentSprint ?? 1) - 1;
-      const progressMessage = await this.progressAgent.askProgress(progress);
+      const progressMessage = await this.progressAgent.askProgress(progress, commitMsg);
       await this.sayInChat(progressMessage.content);
     } finally {
       await trelloTasks.close();
