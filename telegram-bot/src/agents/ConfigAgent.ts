@@ -22,6 +22,8 @@ export interface UserSprintAvailabilityUpdate {
 
 export interface ProjectConfigurationUpdates {
   trelloBoard?: string;
+  githubRepository?: string;
+  maxSprints?: number;
   daysPerSprint?: number;
   pointsPerDay?: number;
   userSprintAvailability?: UserSprintAvailabilityUpdate[];
@@ -64,6 +66,8 @@ The statement must be written in markup and should preserve any existing markup 
 ## PROJECT CONFIGURATION MANAGEMENT
 You can update project configuration when requested by users:
 - Trello board for this project (trelloBoard, string)
+- GitHub repository for this project (githubRepository, string)
+- Maximum number of sprints allowed for the project (maxSprints, number)
 - Sprint capacity (daysPerSprint, pointsPerDay)
 - Sprint availability of each user (points/day per user)
 The fields currentSprint and currentDayInSprint are read-only in this agent. Never include updates for these fields.
@@ -79,7 +83,9 @@ The <project_info> JSON has this shape:
   "id": number,
   "statement": string,
   "trelloBoard": string | null,
+  "githubRepository": string | null,
   "phase": "config" | "planning" | "execution" | null,
+  "maxSprints": number | null,
   "daysPerSprint": number | null,
   "pointsPerDay": number | null,
   "currentSprint": number | null,
@@ -137,7 +143,9 @@ Your response MUST follow this exact structure:
   "pointsPerDay": number,
   "userSprintAvailability": [
     { "uuid": "<uuid>", "availability": number }
-  ]
+  ],
+  githubRepository: string,
+  maxSprints: number
 }
 </configuration_updates>
 
@@ -255,6 +263,14 @@ export class ConfigAgent extends LLM {
           parsedUpdates.trelloBoard = parsed.trelloBoard.trim();
         }
 
+        if (typeof parsed.githubRepository === 'string' && parsed.githubRepository.trim().length > 0) {
+          parsedUpdates.githubRepository = parsed.githubRepository.trim();
+        }
+
+        if (typeof parsed.maxSprints === 'number' && Number.isFinite(parsed.maxSprints) && parsed.maxSprints > 0) {
+          parsedUpdates.maxSprints = parsed.maxSprints;
+        }
+
         if (typeof parsed.daysPerSprint === 'number' && Number.isFinite(parsed.daysPerSprint) && parsed.daysPerSprint > 0) {
           parsedUpdates.daysPerSprint = parsed.daysPerSprint;
         }
@@ -318,7 +334,9 @@ export class ConfigAgent extends LLM {
       ...projectData,
       statement: projectData.statement || '',
       trelloBoard: projectData.trelloBoard ?? null,
+      githubRepository: projectData.githubRepository ?? null,
       phase: projectData.phase || null,
+      maxSprints: projectData.maxSprints ?? null,
       daysPerSprint: projectData.daysPerSprint ?? null,
       pointsPerDay: projectData.pointsPerDay ?? null,
       currentSprint: projectData.currentSprint ?? null,
@@ -331,7 +349,9 @@ export class ConfigAgent extends LLM {
       '  "id": number,',
       '  "statement": string,',
       '  "trelloBoard": string | null,',
+      '  "githubRepository": string | null,',
       '  "phase": "config" | "planning" | "execution" | null,',
+      '  "maxSprints": number | null,',
       '  "daysPerSprint": number | null,',
       '  "pointsPerDay": number | null,',
       '  "users": [{',

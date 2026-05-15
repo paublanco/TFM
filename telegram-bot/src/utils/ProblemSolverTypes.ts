@@ -23,6 +23,7 @@ export interface ProblemSolution {
 export interface SchedulerOptions {
   maxPath?: number;
   firstSprintMaxPath?: number;
+  firstSprintMemberCapacities?: Record<string, number>;
   successorWeight: number;
   depthWeight: number;
   fitWeight: number;

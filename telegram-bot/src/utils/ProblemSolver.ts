@@ -32,7 +32,7 @@ export class ProblemSolver {
     }
 
     private static toLegacySolution(problem: ProblemInfo, solution: ProblemSolution): SolverSolution {
-        const taskByName = new Map(problem.tasks.map((task) => [task.name, task]));
+        const taskByName = new Map(problem.pendingTasks.map((task) => [task.name, task]));
 
         const sprints: Sprint[] = solution.sprints.map((sprintPlan: SprintPlan) => {
             const tasks = sprintPlan.assignments

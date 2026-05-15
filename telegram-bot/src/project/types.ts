@@ -18,6 +18,7 @@ export interface ProjectData {
   trelloBoard?: string;
   githubRepository?: string;
   githubLastCommitSha?: string;
+  maxSprints?: number;
   daysPerSprint?: number;
   pointsPerDay?: number;
   currentSprint?: number;

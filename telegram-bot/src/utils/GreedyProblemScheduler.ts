@@ -8,6 +8,7 @@ import {
   TaskPriorityInfo,
 } from './ProblemSolverTypes';
 import { TaskDependencyAnalyzer } from './TaskDependencyAnalyzer';
+import { getTaskRemainingWork } from './TaskWork';
 
 interface Candidate {
   task: Task;
@@ -25,13 +26,15 @@ export class GreedyProblemScheduler {
 
   constructor(problem: ProblemInfo, options?: Partial<SchedulerOptions>) {
     const resolvedMaxPath = options?.maxPath ?? problem.maxPath;
-    this.tasks = [...problem.tasks];
+    this.tasks = [...problem.pendingTasks];
     this.members = [...problem.members];
     this.options = {
       ...DEFAULT_SCHEDULER_OPTIONS,
       ...options,
       maxPath: resolvedMaxPath,
       firstSprintMaxPath: options?.firstSprintMaxPath ?? problem.firstSprintMaxPath ?? resolvedMaxPath,
+      firstSprintMemberCapacities:
+        options?.firstSprintMemberCapacities ?? problem.firstSprintMemberCapacities,
     };
     this.analyzer = new TaskDependencyAnalyzer(this.tasks);
     this.priorityCache = new Map();
@@ -45,7 +48,7 @@ export class GreedyProblemScheduler {
 
     for (const task of this.tasks) {
       const taskName = this.requireTaskName(task);
-      if (task.dueComplete) {
+      if (task.dueComplete || getTaskRemainingWork(task) <= 0) {
         completed.add(taskName);
       } else {
         remaining.add(taskName);
@@ -57,6 +60,11 @@ export class GreedyProblemScheduler {
     while (remaining.size > 0) {
       const sprint = this.scheduleSprint(sprints.length + 1, completed, remaining);
       if (sprint.assignments.length === 0) {
+        if (sprint.sprintNumber === 1) {
+          sprints.push(sprint);
+          continue;
+        }
+
         const blockedTasks = this.analyzer
           .getReadyTasks(completed, remaining)
           .map((task) => task.name)
@@ -108,6 +116,7 @@ export class GreedyProblemScheduler {
         memberLoad,
         alreadyCompleted,
         sprintPathCostByTask,
+        sprintNumber,
         sprintMaxPath
       );
       if (!candidate) {
@@ -115,14 +124,15 @@ export class GreedyProblemScheduler {
       }
 
       const candidateTaskName = this.requireTaskName(candidate.task);
+      const taskRemainingWork = getTaskRemainingWork(candidate.task);
       assignments.push({
         taskName: candidateTaskName,
         memberUsername: candidate.member.trelloUsername,
-        cost: candidate.task.estimate,
+        cost: taskRemainingWork,
         lockedToMember: this.getLockedMemberUsername(candidate.task) !== null,
       });
 
-      memberLoad[candidate.member.trelloUsername] += candidate.task.estimate;
+      memberLoad[candidate.member.trelloUsername] += taskRemainingWork;
       sprintCompleted.add(candidateTaskName);
       sprintPathCostByTask.set(candidateTaskName, candidate.sprintPathCost);
     }
@@ -142,21 +152,23 @@ export class GreedyProblemScheduler {
     memberLoad: Record<string, number>,
     alreadyCompleted: Set<string>,
     sprintPathCostByTask: Map<string, number>,
+    sprintNumber: number,
     sprintMaxPath: number | undefined
   ): Candidate | null {
     let best: Candidate | null = null;
 
     for (const task of readyTasks) {
       const lockedMemberUsername = this.getLockedMemberUsername(task);
+      const taskRemainingWork = getTaskRemainingWork(task);
 
       const candidateMembers = lockedMemberUsername
         ? this.members.filter((member) => member.trelloUsername === lockedMemberUsername)
         : this.members;
 
       for (const member of candidateMembers) {
-        const capacityLimit = this.getMemberEffectiveSprintLimit(member, sprintMaxPath);
+        const capacityLimit = this.getMemberEffectiveSprintLimit(member, sprintNumber, sprintMaxPath);
         const used = memberLoad[member.trelloUsername] ?? 0;
-        if (used + task.estimate > capacityLimit) {
+        if (used + taskRemainingWork > capacityLimit) {
           continue;
         }
 
@@ -165,7 +177,7 @@ export class GreedyProblemScheduler {
           continue;
         }
 
-        const score = this.computeTaskMemberScore(task, member, used, capacityLimit, lockedMemberUsername !== null);
+        const score = this.computeTaskMemberScore(task, used, capacityLimit, lockedMemberUsername !== null);
         const current: Candidate = { task, member, score, sprintPathCost };
 
         if (!best || this.compareCandidates(current, best) > 0) {
@@ -179,13 +191,13 @@ export class GreedyProblemScheduler {
 
   private computeTaskMemberScore(
     task: Task,
-    member: Member,
     usedCapacity: number,
     capacityLimit: number,
     isLockedTask: boolean
   ): number {
+    const taskRemainingWork = getTaskRemainingWork(task);
     const priority = this.getTaskPriority(this.requireTaskName(task));
-    const remainingAfter = capacityLimit - (usedCapacity + task.estimate);
+    const remainingAfter = capacityLimit - (usedCapacity + taskRemainingWork);
     const fitScore = capacityLimit === 0 ? 0 : 1 - remainingAfter / capacityLimit;
 
     let score = 0;
@@ -197,8 +209,7 @@ export class GreedyProblemScheduler {
       score += this.options.lockedTaskBonus;
     }
 
-    score += task.estimate / 1000;
-    score += member.trelloUsername.length / 100000;
+    score += taskRemainingWork / 1000;
 
     return score;
   }
@@ -208,13 +219,20 @@ export class GreedyProblemScheduler {
       return a.score - b.score;
     }
 
-    if (a.task.estimate !== b.task.estimate) {
-      return a.task.estimate - b.task.estimate;
+    const aTaskRemainingWork = getTaskRemainingWork(a.task);
+    const bTaskRemainingWork = getTaskRemainingWork(b.task);
+    if (aTaskRemainingWork !== bTaskRemainingWork) {
+      return aTaskRemainingWork - bTaskRemainingWork;
     }
 
     const bTaskName = this.requireTaskName(b.task);
     const aTaskName = this.requireTaskName(a.task);
-    return bTaskName.localeCompare(aTaskName);
+    const taskNameCompare = bTaskName.localeCompare(aTaskName);
+    if (taskNameCompare !== 0) {
+      return taskNameCompare;
+    }
+
+    return b.member.trelloUsername.localeCompare(a.member.trelloUsername);
   }
 
   private requireTaskName(task: Task): string {
@@ -244,11 +262,20 @@ export class GreedyProblemScheduler {
     return username.length === 0 ? null : username;
   }
 
-  private getMemberEffectiveSprintLimit(member: Member, maxPath: number | undefined): number {
+  private getMemberEffectiveSprintLimit(member: Member, sprintNumber: number, maxPath: number | undefined): number {
+    const sprintCapacity = this.getSprintMemberCapacity(member, sprintNumber);
     if (maxPath === undefined) {
-      return member.capacity;
+      return sprintCapacity;
     }
-    return Math.min(member.capacity, maxPath);
+    return Math.min(sprintCapacity, maxPath);
+  }
+
+  private getSprintMemberCapacity(member: Member, sprintNumber: number): number {
+    if (sprintNumber === 1) {
+      return this.options.firstSprintMemberCapacities?.[member.trelloUsername] ?? member.capacity;
+    }
+
+    return member.capacity;
   }
 
   private getSprintMaxPath(sprintNumber: number): number | undefined {
@@ -256,8 +283,8 @@ export class GreedyProblemScheduler {
   }
 
   private getMaxMemberLimitAcrossSprints(member: Member): number {
-    const firstSprintLimit = this.getMemberEffectiveSprintLimit(member, this.options.firstSprintMaxPath);
-    const regularSprintLimit = this.getMemberEffectiveSprintLimit(member, this.options.maxPath);
+    const firstSprintLimit = this.getMemberEffectiveSprintLimit(member, 1, this.options.firstSprintMaxPath);
+    const regularSprintLimit = this.getMemberEffectiveSprintLimit(member, 2, this.options.maxPath);
     return Math.max(firstSprintLimit, regularSprintLimit);
   }
 
@@ -279,7 +306,7 @@ export class GreedyProblemScheduler {
       }
     }
 
-    return task.estimate + bestPredecessorCostInSprint;
+    return getTaskRemainingWork(task) + bestPredecessorCostInSprint;
   }
 
   private validateInput(): void {
@@ -305,9 +332,31 @@ export class GreedyProblemScheduler {
       throw new Error(`Invalid firstSprintMaxPath value: ${firstSprintMaxPath}`);
     }
 
+    const firstSprintMemberCapacities = this.options.firstSprintMemberCapacities;
+    if (firstSprintMemberCapacities) {
+      for (const [memberUsername, capacity] of Object.entries(firstSprintMemberCapacities)) {
+        if (!memberByUsername.has(memberUsername)) {
+          throw new Error(
+            `Invalid firstSprintMemberCapacities entry for unknown member ${memberUsername}`
+          );
+        }
+
+        if (capacity < 0) {
+          throw new Error(
+            `Invalid firstSprintMemberCapacities value for member ${memberUsername}: ${capacity}`
+          );
+        }
+      }
+    }
+
     for (const task of this.tasks) {
       if (task.estimate <= 0) {
         throw new Error(`Task ${task.name} has non-positive estimate (${task.estimate})`);
+      }
+
+      const taskRemainingWork = getTaskRemainingWork(task);
+      if (taskRemainingWork <= 0) {
+        continue;
       }
 
       const lockedMemberUsername = this.getLockedMemberUsername(task);
@@ -320,20 +369,20 @@ export class GreedyProblemScheduler {
         }
 
         const limit = this.getMaxMemberLimitAcrossSprints(member);
-        if (task.estimate > limit) {
+        if (taskRemainingWork > limit) {
           throw new Error(
-            `Task ${task.name} (estimate=${task.estimate}) cannot be assigned to locked member ${lockedMemberUsername} (max available sprint limit=${limit})`
+            `Task ${task.name} (remainingWork=${taskRemainingWork}) cannot be assigned to locked member ${lockedMemberUsername} (max available sprint limit=${limit})`
           );
         }
         continue;
       }
 
       const anyMemberCanHandleTask = this.members.some(
-        (member) => task.estimate <= this.getMaxMemberLimitAcrossSprints(member)
+        (member) => taskRemainingWork <= this.getMaxMemberLimitAcrossSprints(member)
       );
 
       if (!anyMemberCanHandleTask) {
-        throw new Error(`Task ${task.name} (estimate=${task.estimate}) does not fit any member capacity/maxPath limit`);
+        throw new Error(`Task ${task.name} (remainingWork=${taskRemainingWork}) does not fit any member capacity/maxPath limit`);
       }
     }
   }

@@ -8,24 +8,24 @@ const execAsync = promisify(exec);
 
 export class PDDLProblemGenerator {
     public static generatePDDLProblem(problem: ProblemInfo): string {
-        const tasks = problem.tasks.map(task => task.name).join(' ');
+        const tasks = problem.pendingTasks.map(task => task.name).join(' ');
         const students = problem.members.map(member => member.trelloUsername).join(' ');
-        const non_started_tasks = problem.tasks
+        const non_started_tasks = problem.pendingTasks
             .filter(task => !task.dueComplete)
             .map(task => `(not-started ${task.name})`)
             .join('\n');
-        const taskCosts = problem.tasks.map(task => `(= (task-cost ${task.name}) ${task.estimate})`).join('\n'); 
+        const taskCosts = problem.pendingTasks.map(task => `(= (task-cost ${task.name}) ${task.estimate})`).join('\n'); 
         const studentCapacity = problem.members.map(member => `(= (student-capacity ${member.trelloUsername}) ${member.capacity})`).join('\n'); 
         const studentPointsSpent = problem.members.map(member => `(= (student-points-spent ${member.trelloUsername}) 0)`).join('\n');
-        const predecessors = problem.tasks
+        const predecessors = problem.pendingTasks
             .filter(task => task.predecessors.length > 0)
             .map(task => task.predecessors.map(pred => `(depends-on ${task.name} ${pred})`).join('\n'))
             .join('\n');
-        const initiallyCompleted = problem.tasks
+        const initiallyCompleted = problem.pendingTasks
             .filter(task => task.dueComplete)
             .map(task => `(completed ${task.name})`)
             .join('\n');
-        const goalCompleted = problem.tasks.map(task => `(completed ${task.name})`).join('\n');
+        const goalCompleted = problem.pendingTasks.map(task => `(completed ${task.name})`).join('\n');
 
         const templatePath = path.join(__dirname, 'problem_template.pddl_tmplt');
         let template = fs.readFileSync(templatePath, 'utf-8');
