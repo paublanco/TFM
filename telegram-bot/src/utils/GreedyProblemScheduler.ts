@@ -341,7 +341,7 @@ export class GreedyProblemScheduler {
           );
         }
 
-        if (capacity <= 0) {
+        if (capacity < 0) {
           throw new Error(
             `Invalid firstSprintMemberCapacities value for member ${memberUsername}: ${capacity}`
           );

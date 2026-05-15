@@ -143,7 +143,9 @@ Your response MUST follow this exact structure:
   "pointsPerDay": number,
   "userSprintAvailability": [
     { "uuid": "<uuid>", "availability": number }
-  ]
+  ],
+  githubRepository: string,
+  maxSprints: number
 }
 </configuration_updates>
 

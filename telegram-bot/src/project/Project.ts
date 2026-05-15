@@ -44,7 +44,7 @@ export interface ProjectProgress {
   daysPerSprint: number;
   currentDayInSprint: number;
   maxSprints: number;
-  currentSprintTotalTasks:number;
+  currentSprintTotalTasks: number;
   currentSprintCompletedTasks: number;
   currentSprintTotalPoints: number;
   currentSprintCompletedPoints: number;
@@ -870,7 +870,7 @@ export class Project {
   ): Promise<GreedySolveResult> {
     if (!this.languageAgent) {
       await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
-      return 'completed'; 6
+      return 'completed';
     }
 
     const configuredBoardName = this.projectData.trelloBoard?.trim();
@@ -1397,7 +1397,7 @@ Available commands:
     // Then inform about the progress
     if (!this.progressAgent) {
       await this.sendProactiveMessage('LLM is not configured for this project.');
-      return; 6
+      return;
     }
 
     const configuredBoardName = this.projectData.trelloBoard?.trim();
@@ -1479,7 +1479,7 @@ Available commands:
       // If not possible, check how many sprints are needed at minimum
       tasks.pendingTasks.forEach(task => task.assigned = null);
       res = ProblemSolver.solveProblem(tasks);
-      progress.sprintsNeededToFinish = res.totalSprints + (this.projectData.currentSprint ?? 1) - 1;
+      progress.sprintsNeededToFinish = res.totalSprints;
       const progressMessage = await this.progressAgent.askProgress(progress, commitMsg);
       await this.sayInChat(progressMessage.content);
     } finally {
