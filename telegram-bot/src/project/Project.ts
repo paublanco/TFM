@@ -33,6 +33,7 @@ interface PendingGreedyPlanConfirmation {
   chatId: number;
   messageId?: number;
   sanitizedText: string;
+  solver: 'greedy' | 'llm';
   requesterId?: number;
   expiresAt: number;
   preparedProblem: ProblemInfo;
@@ -687,7 +688,7 @@ export class Project {
             configurationUpdated = true;
             updatesByUuid.delete(userData.uuid);
           }
-
+            // Initialize agents if API key is provided
           for (const missingUuid of updatesByUuid.keys()) {
             logger.warn('User not found for sprint availability update', {
               uuid: missingUuid,
@@ -696,7 +697,6 @@ export class Project {
           }
         }
       }
-
       // Save changes if any updates were applied
       if (updatesApplied || statementUpdated || configurationUpdated) {
         await this.save();
@@ -866,6 +866,7 @@ export class Project {
     chatId: number,
     messageId: number | undefined,
     sanitizedText: string,
+    solver: 'greedy' | 'llm' = 'greedy',
     assignmentDecision?: 'keep' | 'ignore'
   ): Promise<GreedySolveResult> {
     if (!this.languageAgent) {
@@ -918,7 +919,8 @@ export class Project {
           messageId,
           sanitizedText,
           this.cloneProblemInfo(tasks),
-          msg!
+          msg!,
+          solver
         );
         return 'awaiting_confirmation';
       }
@@ -929,6 +931,7 @@ export class Project {
         sanitizedText,
         tasks,
         msg!,
+        solver,
         assignmentDecision,
         trelloTasks
       );
@@ -944,7 +947,8 @@ export class Project {
     messageId: number | undefined,
     sanitizedText: string,
     preparedProblem: ProblemInfo,
-    progressMessage: Message.TextMessage
+    progressMessage: Message.TextMessage,
+    solver: 'greedy' | 'llm' = 'greedy'
   ): Promise<Message.TextMessage> {
     const token = randomUUID();
     const expiresAt = Date.now() + Project.GREEDY_CONFIRMATION_TIMEOUT_MS;
@@ -953,6 +957,7 @@ export class Project {
       chatId,
       messageId,
       sanitizedText,
+      solver,
       requesterId: ctx.from?.id,
       expiresAt,
       preparedProblem,
@@ -1112,6 +1117,7 @@ export class Project {
           pending.sanitizedText,
           preparedProblem,
           progressMessage,
+          pending.solver,
           decisionToApply,
           trelloTasks
         );
@@ -1160,6 +1166,7 @@ export class Project {
     sanitizedText: string,
     tasks: ProblemInfo,
     progressMessage: Message.TextMessage,
+    solver: 'greedy' | 'llm' = 'greedy',
     assignmentDecision: 'keep' | 'ignore' | undefined,
     trelloTasks: TrelloTasks
   ): Promise<Message.TextMessage> {
@@ -1178,7 +1185,9 @@ export class Project {
       const remainingDays = (this.projectData.daysPerSprint ?? 7) - (this.projectData.currentDayInSprint - 1);
       tasks.firstSprintMaxPath = remainingDays * (this.projectData.pointsPerDay ?? 8);
     }
-    const res = ProblemSolver.solveProblem(tasks);
+    // console.log(JSON.stringify(tasks, null, 2));
+    const res = await ProblemSolver.solveProblem(tasks, solver);
+    // console.log(JSON.stringify(res, null, 2));
     msg = await this.sayInChat("The plan has been computed. I'm going to reflect it in the Trello board.", sanitizedText, ctx, chatId, msg);
     const sprintsCreated = await trelloTasks.applyGreedyPlan(res, this.projectData.currentSprint ?? 1);
     await trelloTasks.cleanLists();
@@ -1258,6 +1267,9 @@ export class Project {
       case 'plan':
         await this.handlePlanning(ctx, this.projectData.id);
         break;
+      case 'llm_planning':
+        await this.handlePlanning(ctx, this.projectData.id, 'llm');
+        break;
       case 'current':
         await this.handleCurrent(ctx, text);
         break;
@@ -1278,7 +1290,8 @@ export class Project {
 Available commands:
 /start - Start the bot
 /help - Show this help
-/plan - Generate a plan for the project
+/plan - Generate a greedy plan for the project
+/llm_planning - Generate a plan for the project using the LLM solver
 /current sprint day - Set current sprint and current day in sprint
 /commits - Show new commits.
     `);
@@ -1368,7 +1381,11 @@ Available commands:
     setTimeout(() => this.checkProgress(), 100);
   }
 
-  private async handlePlanning(ctx: Context, chatId: number,): Promise<void> {
+  private async handlePlanning(
+    ctx: Context,
+    chatId: number,
+    solver: 'greedy' | 'llm' = 'greedy'
+  ): Promise<void> {
     if (this.greedyPlanningState !== 'idle') {
       await ctx.reply('I cannot start a new plan right now because another planning is already in progress.');
       return;
@@ -1378,7 +1395,13 @@ Available commands:
     this.greedyPlanningState = 'running';
 
     try {
-      const result = await this.solvePlanGreedy(ctx, chatId, undefined, "I want to generate a plan for the project, feedback in english");
+      const result = await this.solvePlanGreedy(
+        ctx,
+        chatId,
+        undefined,
+        "I want to generate a plan for the project, feedback in english",
+        solver
+      );
       if (result === 'completed') {
         this.greedyPlanningState = 'idle';
         this.projectData.phase = 'execution';
@@ -1459,7 +1482,7 @@ Available commands:
       // First check if the current sprint is enough to finish the remaining work and the ones from previous sprints (if any)
       const p1 = this.cloneProblemInfo(tasks)
       p1.pendingTasks = p1.pendingTasks.filter(t => (t.currentSprint ?? 0) <= (this.projectData.currentSprint ?? 0));
-      let res = ProblemSolver.solveProblem(p1);
+      let res = await ProblemSolver.solveProblem(p1);
       if (res.totalSprints <= 1) { 
         const progressMessage = await this.progressAgent.askProgress(progress, commitMsg);
         await this.sayInChat(progressMessage.content);
@@ -1468,7 +1491,7 @@ Available commands:
       progress.currentSprintFeasible = false;
       // If not possible, check if doing reassignments a single sprint is feasible
       p1.pendingTasks.forEach(task => task.assigned = null);
-      res = ProblemSolver.solveProblem(p1);
+      res = await ProblemSolver.solveProblem(p1);
       if (res.totalSprints == 1) {
         progress.currentSprintFeasibleWithReassignments = true;
         const progressMessage = await this.progressAgent.askProgress(progress, commitMsg);
@@ -1478,7 +1501,7 @@ Available commands:
       progress.currentSprintFeasibleWithReassignments = false;
       // If not possible, check how many sprints are needed at minimum
       tasks.pendingTasks.forEach(task => task.assigned = null);
-      res = ProblemSolver.solveProblem(tasks);
+      res = await ProblemSolver.solveProblem(tasks);
       progress.sprintsNeededToFinish = res.totalSprints;
       const progressMessage = await this.progressAgent.askProgress(progress, commitMsg);
       await this.sayInChat(progressMessage.content);

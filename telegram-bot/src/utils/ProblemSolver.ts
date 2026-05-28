@@ -1,6 +1,7 @@
 import { ProblemInfo, Task } from './TrelloTasks';
 import { GreedyProblemScheduler } from './GreedyProblemScheduler';
 import { ProblemSolution, SchedulerOptions, SprintPlan, TaskAssignment } from './ProblemSolverTypes';
+import { LLMProblemScheduler } from './LLMProblemScheduler';
 
 export interface Sprint {
     sprintNumber: number;
@@ -16,10 +17,15 @@ export interface SolverSolution {
 }
 
 export class ProblemSolver {
-    public static solveProblem(problem: ProblemInfo, options?: Partial<SchedulerOptions>): SolverSolution {
-        const scheduler = new GreedyProblemScheduler(problem, options);
-        const solution = scheduler.solve();
-
+    public static async solveProblem(problem: ProblemInfo, solver: 'greedy' | 'llm' = 'greedy', options?: Partial<SchedulerOptions>): Promise<SolverSolution> {
+        if (solver === 'greedy') {
+            const scheduler = new GreedyProblemScheduler(problem, options);
+            const solution = scheduler.solve();
+            return this.toLegacySolution(problem, solution);
+        }
+        
+        const scheduler = new LLMProblemScheduler(problem);
+        const solution = await scheduler.solve();
         return this.toLegacySolution(problem, solution);
     }
 
