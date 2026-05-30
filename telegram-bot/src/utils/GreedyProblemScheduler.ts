@@ -14,7 +14,7 @@ interface Candidate {
   task: Task;
   member: Member;
   score: number;
-  sprintPathCost: number;
+  sprintFinishTime: number;
 }
 
 export class GreedyProblemScheduler {
@@ -97,13 +97,15 @@ export class GreedyProblemScheduler {
     const sprintMaxPath = this.getSprintMaxPath(sprintNumber);
     const sprintCompleted = new Set<string>();
     const memberLoad: Record<string, number> = {};
+    const memberFinishTime: Record<string, number> = {};
 
     for (const member of this.members) {
       memberLoad[member.trelloUsername] = 0;
+      memberFinishTime[member.trelloUsername] = 0;
     }
 
     const assignments: TaskAssignment[] = [];
-    const sprintPathCostByTask = new Map<string, number>();
+    const sprintFinishTimeByTask = new Map<string, number>();
 
     while (true) {
       const completedForReadiness = new Set<string>([...alreadyCompleted, ...sprintCompleted]);
@@ -114,8 +116,9 @@ export class GreedyProblemScheduler {
       const candidate = this.chooseBestCandidate(
         readyTasks,
         memberLoad,
+        memberFinishTime,
         alreadyCompleted,
-        sprintPathCostByTask,
+        sprintFinishTimeByTask,
         sprintNumber,
         sprintMaxPath
       );
@@ -133,8 +136,9 @@ export class GreedyProblemScheduler {
       });
 
       memberLoad[candidate.member.trelloUsername] += taskRemainingWork;
+      memberFinishTime[candidate.member.trelloUsername] = candidate.sprintFinishTime;
       sprintCompleted.add(candidateTaskName);
-      sprintPathCostByTask.set(candidateTaskName, candidate.sprintPathCost);
+      sprintFinishTimeByTask.set(candidateTaskName, candidate.sprintFinishTime);
     }
 
     const totalCost = assignments.reduce((sum, assignment) => sum + assignment.cost, 0);
@@ -150,8 +154,9 @@ export class GreedyProblemScheduler {
   private chooseBestCandidate(
     readyTasks: Task[],
     memberLoad: Record<string, number>,
+    memberFinishTime: Record<string, number>,
     alreadyCompleted: Set<string>,
-    sprintPathCostByTask: Map<string, number>,
+    sprintFinishTimeByTask: Map<string, number>,
     sprintNumber: number,
     sprintMaxPath: number | undefined
   ): Candidate | null {
@@ -172,13 +177,19 @@ export class GreedyProblemScheduler {
           continue;
         }
 
-        const sprintPathCost = this.computeSprintPathCost(task, alreadyCompleted, sprintPathCostByTask);
-        if (sprintMaxPath !== undefined && sprintPathCost > sprintMaxPath) {
+        const sprintFinishTime = this.computeSprintFinishTime(
+          task,
+          member,
+          memberFinishTime,
+          alreadyCompleted,
+          sprintFinishTimeByTask
+        );
+        if (sprintMaxPath !== undefined && sprintFinishTime > sprintMaxPath) {
           continue;
         }
 
         const score = this.computeTaskMemberScore(task, used, capacityLimit, lockedMemberUsername !== null);
-        const current: Candidate = { task, member, score, sprintPathCost };
+        const current: Candidate = { task, member, score, sprintFinishTime };
 
         if (!best || this.compareCandidates(current, best) > 0) {
           best = current;
@@ -288,25 +299,30 @@ export class GreedyProblemScheduler {
     return Math.max(firstSprintLimit, regularSprintLimit);
   }
 
-  private computeSprintPathCost(
+  private computeSprintFinishTime(
     task: Task,
+    member: Member,
+    memberFinishTime: Record<string, number>,
     alreadyCompleted: Set<string>,
-    sprintPathCostByTask: Map<string, number>
+    sprintFinishTimeByTask: Map<string, number>
   ): number {
-    let bestPredecessorCostInSprint = 0;
+    let bestPredecessorFinishTime = 0;
 
     for (const predecessorName of task.predecessors) {
       if (alreadyCompleted.has(predecessorName)) {
         continue;
       }
 
-      const predecessorCostInSprint = sprintPathCostByTask.get(predecessorName) ?? 0;
-      if (predecessorCostInSprint > bestPredecessorCostInSprint) {
-        bestPredecessorCostInSprint = predecessorCostInSprint;
+      const predecessorFinishTime = sprintFinishTimeByTask.get(predecessorName) ?? 0;
+      if (predecessorFinishTime > bestPredecessorFinishTime) {
+        bestPredecessorFinishTime = predecessorFinishTime;
       }
     }
 
-    return getTaskRemainingWork(task) + bestPredecessorCostInSprint;
+    const memberAvailableTime = memberFinishTime[member.trelloUsername] ?? 0;
+    const taskStartTime = Math.max(memberAvailableTime, bestPredecessorFinishTime);
+
+    return taskStartTime + getTaskRemainingWork(task);
   }
 
   private validateInput(): void {
