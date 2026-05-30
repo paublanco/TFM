@@ -52,6 +52,11 @@ export class GreedyProblemScheduler {
   public solve(): ProblemSolution {
     const completed = new Set<string>();
     const remaining = new Set<string>();
+    const projectLoad: Record<string, number> = {};
+
+    for (const member of this.members) {
+      projectLoad[member.trelloUsername] = 0;
+    }
 
     for (const task of this.tasks) {
       const taskName = this.requireTaskName(task);
@@ -65,7 +70,7 @@ export class GreedyProblemScheduler {
     const sprints: SprintPlan[] = [];
 
     while (remaining.size > 0) {
-      const sprint = this.scheduleSprint(sprints.length + 1, completed, remaining);
+      const sprint = this.scheduleSprint(sprints.length + 1, completed, remaining, projectLoad);
       if (sprint.assignments.length === 0) {
         if (sprint.sprintNumber === 1) {
           sprints.push(sprint);
@@ -84,6 +89,7 @@ export class GreedyProblemScheduler {
       for (const assignment of sprint.assignments) {
         completed.add(assignment.taskName);
         remaining.delete(assignment.taskName);
+        projectLoad[assignment.memberUsername] = (projectLoad[assignment.memberUsername] ?? 0) + assignment.cost;
       }
 
       sprints.push(sprint);
@@ -99,7 +105,8 @@ export class GreedyProblemScheduler {
   private scheduleSprint(
     sprintNumber: number,
     alreadyCompleted: Set<string>,
-    remaining: Set<string>
+    remaining: Set<string>,
+    projectLoad: Record<string, number>
   ): SprintPlan {
     const sprintMaxPath = this.getSprintMaxPath(sprintNumber);
     const sprintCompleted = new Set<string>();
@@ -125,6 +132,7 @@ export class GreedyProblemScheduler {
         readyTasks,
         memberLoad,
         memberTimelines,
+        projectLoad,
         alreadyCompleted,
         taskFinishTimeByTask,
         sprintNumber,
@@ -169,6 +177,7 @@ export class GreedyProblemScheduler {
     readyTasks: Task[],
     memberLoad: Record<string, number>,
     memberTimelines: Record<string, Array<string | null>>,
+    projectLoad: Record<string, number>,
     alreadyCompleted: Set<string>,
     taskFinishTimeByTask: Map<string, number>,
     sprintNumber: number,
@@ -246,11 +255,13 @@ export class GreedyProblemScheduler {
 
     const bestTaskFeasible = candidates[candidates.length - 1];
 
-    // For the chosen task, pick the member who can start earlier. Tie-breaker: lower memberLoad, then username.
+    // For the chosen task, pick the member who can start earlier. Tie-breakers: lower memberLoad,
+    // then lower accumulated project load, then username.
     const task = bestTaskFeasible.task;
-    let bestMember: Member | null = null;
     let bestStartTime = Number.POSITIVE_INFINITY;
     let bestMemberLoad = Number.POSITIVE_INFINITY;
+    let bestProjectLoad = Number.POSITIVE_INFINITY;
+    const bestMembers: Member[] = [];
 
     for (const member of bestTaskFeasible.feasibleMembers) {
       const placement = this.findEarliestPlacement(
@@ -267,26 +278,36 @@ export class GreedyProblemScheduler {
 
       const { startTime: start } = placement;
       const load = memberLoad[member.trelloUsername] ?? 0;
+      const candidateProjectLoad = projectLoad[member.trelloUsername] ?? 0;
 
       if (start < bestStartTime) {
         bestStartTime = start;
-        bestMember = member;
         bestMemberLoad = load;
+        bestProjectLoad = candidateProjectLoad;
+        bestMembers.length = 0;
+        bestMembers.push(member);
       } else if (start === bestStartTime) {
         if (load < bestMemberLoad) {
-          bestMember = member;
           bestMemberLoad = load;
+          bestProjectLoad = candidateProjectLoad;
+          bestMembers.length = 0;
+          bestMembers.push(member);
         } else if (load === bestMemberLoad) {
-          // tie-break by username
-          if (bestMember && member.trelloUsername.localeCompare(bestMember.trelloUsername) < 0) {
-            bestMember = member;
+          if (candidateProjectLoad < bestProjectLoad) {
             bestMemberLoad = load;
+            bestProjectLoad = candidateProjectLoad;
+            bestMembers.length = 0;
+            bestMembers.push(member);
+          } else if (candidateProjectLoad === bestProjectLoad) {
+            bestMembers.push(member);
           }
         }
       }
     }
 
-    if (!bestMember) return null;
+    if (bestMembers.length === 0) return null;
+
+    const bestMember = bestMembers[Math.floor(Math.random() * bestMembers.length)];
 
     const bestPlacement = this.findEarliestPlacement(
       task,
