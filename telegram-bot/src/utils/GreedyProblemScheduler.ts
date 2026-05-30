@@ -160,7 +160,14 @@ export class GreedyProblemScheduler {
     sprintNumber: number,
     sprintMaxPath: number | undefined
   ): Candidate | null {
-    let best: Candidate | null = null;
+    // First, compute a member-independent score for each task and collect feasible members.
+    type TaskFeasible = {
+      task: Task;
+      score: number;
+      feasibleMembers: Member[];
+    };
+
+    const candidates: TaskFeasible[] = [];
 
     for (const task of readyTasks) {
       const lockedMemberUsername = this.getLockedMemberUsername(task);
@@ -170,6 +177,7 @@ export class GreedyProblemScheduler {
         ? this.members.filter((member) => member.trelloUsername === lockedMemberUsername)
         : this.members;
 
+      const feasibleMembers: Member[] = [];
       for (const member of candidateMembers) {
         const capacityLimit = this.getMemberEffectiveSprintLimit(member, sprintNumber, sprintMaxPath);
         const used = memberLoad[member.trelloUsername] ?? 0;
@@ -188,63 +196,90 @@ export class GreedyProblemScheduler {
           continue;
         }
 
-        const score = this.computeTaskMemberScore(task, used, capacityLimit, lockedMemberUsername !== null);
-        const current: Candidate = { task, member, score, sprintFinishTime };
+        feasibleMembers.push(member);
+      }
 
-        if (!best || this.compareCandidates(current, best) > 0) {
-          best = current;
+      if (feasibleMembers.length === 0) {
+        continue; // no member can take this task in this sprint
+      }
+
+      // Compute task-level score (member-independent). Exclude fitScore and lockedTaskBonus.
+      const priority = this.getTaskPriority(this.requireTaskName(task));
+      let score = 0;
+      score += priority.successorCount * this.options.successorWeight;
+      score += priority.longestDepthToLeaf * this.options.depthWeight;
+      score += getTaskRemainingWork(task) / 1000;
+
+      candidates.push({ task, score, feasibleMembers });
+    }
+
+    if (candidates.length === 0) {
+      return null;
+    }
+
+    // Choose best task by score. Use existing tie-breakers: smaller remaining work, then name.
+    candidates.sort((a, b) => {
+      if (a.score !== b.score) return a.score - b.score;
+      const aWork = getTaskRemainingWork(a.task);
+      const bWork = getTaskRemainingWork(b.task);
+      if (aWork !== bWork) return aWork - bWork;
+      const nameCmp = this.requireTaskName(b.task).localeCompare(this.requireTaskName(a.task));
+      if (nameCmp !== 0) return nameCmp;
+      return 0;
+    });
+
+    const bestTaskFeasible = candidates[candidates.length - 1];
+
+    // For the chosen task, pick the member who can start earlier. Tie-breaker: lower memberLoad, then username.
+    const task = bestTaskFeasible.task;
+    const taskRemainingWork = getTaskRemainingWork(task);
+    let bestMember: Member | null = null;
+    let bestStartTime = Number.POSITIVE_INFINITY;
+    let bestMemberLoad = Number.POSITIVE_INFINITY;
+
+    for (const member of bestTaskFeasible.feasibleMembers) {
+      const finish = this.computeSprintFinishTime(
+        task,
+        member,
+        memberFinishTime,
+        alreadyCompleted,
+        sprintFinishTimeByTask
+      );
+      const start = finish - taskRemainingWork;
+      const load = memberLoad[member.trelloUsername] ?? 0;
+
+      if (start < bestStartTime) {
+        bestStartTime = start;
+        bestMember = member;
+        bestMemberLoad = load;
+      } else if (start === bestStartTime) {
+        if (load < bestMemberLoad) {
+          bestMember = member;
+          bestMemberLoad = load;
+        } else if (load === bestMemberLoad) {
+          // tie-break by username
+          if (bestMember && member.trelloUsername.localeCompare(bestMember.trelloUsername) < 0) {
+            bestMember = member;
+            bestMemberLoad = load;
+          }
         }
       }
     }
 
-    return best;
+    if (!bestMember) return null;
+
+    const bestFinish = this.computeSprintFinishTime(
+      task,
+      bestMember,
+      memberFinishTime,
+      alreadyCompleted,
+      sprintFinishTimeByTask
+    );
+
+    return { task, member: bestMember, score: bestTaskFeasible.score, sprintFinishTime: bestFinish };
   }
 
-  private computeTaskMemberScore(
-    task: Task,
-    usedCapacity: number,
-    capacityLimit: number,
-    isLockedTask: boolean
-  ): number {
-    const taskRemainingWork = getTaskRemainingWork(task);
-    const priority = this.getTaskPriority(this.requireTaskName(task));
-    const remainingAfter = capacityLimit - (usedCapacity + taskRemainingWork);
-    const fitScore = capacityLimit === 0 ? 0 : 1 - remainingAfter / capacityLimit;
-
-    let score = 0;
-    score += priority.successorCount * this.options.successorWeight;
-    score += priority.longestDepthToLeaf * this.options.depthWeight;
-    score += fitScore * this.options.fitWeight;
-
-    if (isLockedTask) {
-      score += this.options.lockedTaskBonus;
-    }
-
-    score += taskRemainingWork / 1000;
-
-    return score;
-  }
-
-  private compareCandidates(a: Candidate, b: Candidate): number {
-    if (a.score !== b.score) {
-      return a.score - b.score;
-    }
-
-    const aTaskRemainingWork = getTaskRemainingWork(a.task);
-    const bTaskRemainingWork = getTaskRemainingWork(b.task);
-    if (aTaskRemainingWork !== bTaskRemainingWork) {
-      return aTaskRemainingWork - bTaskRemainingWork;
-    }
-
-    const bTaskName = this.requireTaskName(b.task);
-    const aTaskName = this.requireTaskName(a.task);
-    const taskNameCompare = bTaskName.localeCompare(aTaskName);
-    if (taskNameCompare !== 0) {
-      return taskNameCompare;
-    }
-
-    return b.member.trelloUsername.localeCompare(a.member.trelloUsername);
-  }
+  
 
   private requireTaskName(task: Task): string {
     if (!task.name) {
