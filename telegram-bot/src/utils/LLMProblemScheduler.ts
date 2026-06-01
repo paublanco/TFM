@@ -37,7 +37,7 @@ export class LLMProblemScheduler {
 
         const agent = new LLMSprintPlannerAgent({
             apiKey: env.GEMINI_API_KEY,
-            model: env.GEMINI_MODEL,
+            model: env.GEMINI_MODEL // 'gemini-3.1-pro-preview'
         });
 
         const response: LLMOutput = await agent.solve(this.problem);

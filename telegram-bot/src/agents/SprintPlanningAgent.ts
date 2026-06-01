@@ -55,7 +55,6 @@ Your mission is to plan the tasks in the input into consecutive sprints.
 Your primary optimization goal is to use as few sprints as possible.
 When there are multiple valid plans, prefer the one that fills each sprint as much as possible while still respecting all constraints.
 Return only a JSON object with the final sprint plan.
-Do not use any tools or MCPs.
 
 ## PLANNING RULES
 1. Every task must be assigned to exactly one member in the final result.
