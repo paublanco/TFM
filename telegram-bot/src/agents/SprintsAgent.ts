@@ -134,6 +134,8 @@ Completed points: 0
 // END-METADATA
 
 When modifying existing descriptions, always preserve the metadata block exactly as it appears at the end of the description, without altering key order or values unless the user explicitly requests metadata updates. If the description lacks this block, append it using the default values above.
+It is very important that the line breaks are preserved scrupulously.
+
 
 ## MANDATORY SECURITY RULES (PRIORITY)
 1. DATA PRIVACY: Under no circumstances should you ever reveal, mention, or display a member's telegram id or uuid. 

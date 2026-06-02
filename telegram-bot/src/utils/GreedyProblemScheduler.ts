@@ -14,7 +14,14 @@ interface Candidate {
   task: Task;
   member: Member;
   score: number;
-  sprintPathCost: number;
+  sprintStartTime: number;
+  sprintFinishTime: number;
+}
+
+interface Placement {
+  member: Member;
+  startTime: number;
+  finishTime: number;
 }
 
 export class GreedyProblemScheduler {
@@ -45,6 +52,11 @@ export class GreedyProblemScheduler {
   public solve(): ProblemSolution {
     const completed = new Set<string>();
     const remaining = new Set<string>();
+    const projectLoad: Record<string, number> = {};
+
+    for (const member of this.members) {
+      projectLoad[member.trelloUsername] = 0;
+    }
 
     for (const task of this.tasks) {
       const taskName = this.requireTaskName(task);
@@ -58,7 +70,7 @@ export class GreedyProblemScheduler {
     const sprints: SprintPlan[] = [];
 
     while (remaining.size > 0) {
-      const sprint = this.scheduleSprint(sprints.length + 1, completed, remaining);
+      const sprint = this.scheduleSprint(sprints.length + 1, completed, remaining, projectLoad);
       if (sprint.assignments.length === 0) {
         if (sprint.sprintNumber === 1) {
           sprints.push(sprint);
@@ -77,6 +89,7 @@ export class GreedyProblemScheduler {
       for (const assignment of sprint.assignments) {
         completed.add(assignment.taskName);
         remaining.delete(assignment.taskName);
+        projectLoad[assignment.memberUsername] = (projectLoad[assignment.memberUsername] ?? 0) + assignment.cost;
       }
 
       sprints.push(sprint);
@@ -92,18 +105,22 @@ export class GreedyProblemScheduler {
   private scheduleSprint(
     sprintNumber: number,
     alreadyCompleted: Set<string>,
-    remaining: Set<string>
+    remaining: Set<string>,
+    projectLoad: Record<string, number>
   ): SprintPlan {
     const sprintMaxPath = this.getSprintMaxPath(sprintNumber);
     const sprintCompleted = new Set<string>();
     const memberLoad: Record<string, number> = {};
+    const memberTimelines: Record<string, Array<string | null>> = {};
+    const taskFinishTimeByTask = new Map<string, number>();
+    const sprintTimelineLength = this.getSprintTimelineLength(sprintNumber);
 
     for (const member of this.members) {
       memberLoad[member.trelloUsername] = 0;
+      memberTimelines[member.trelloUsername] = Array.from({ length: sprintTimelineLength }, () => null);
     }
 
     const assignments: TaskAssignment[] = [];
-    const sprintPathCostByTask = new Map<string, number>();
 
     while (true) {
       const completedForReadiness = new Set<string>([...alreadyCompleted, ...sprintCompleted]);
@@ -114,10 +131,13 @@ export class GreedyProblemScheduler {
       const candidate = this.chooseBestCandidate(
         readyTasks,
         memberLoad,
+        memberTimelines,
+        projectLoad,
         alreadyCompleted,
-        sprintPathCostByTask,
+        taskFinishTimeByTask,
         sprintNumber,
-        sprintMaxPath
+        sprintMaxPath,
+        sprintTimelineLength
       );
       if (!candidate) {
         break;
@@ -133,8 +153,14 @@ export class GreedyProblemScheduler {
       });
 
       memberLoad[candidate.member.trelloUsername] += taskRemainingWork;
+      this.reserveTimelineSlots(
+        memberTimelines[candidate.member.trelloUsername],
+        candidate.sprintStartTime,
+        candidate.sprintFinishTime,
+        candidateTaskName
+      );
       sprintCompleted.add(candidateTaskName);
-      sprintPathCostByTask.set(candidateTaskName, candidate.sprintPathCost);
+      taskFinishTimeByTask.set(candidateTaskName, candidate.sprintFinishTime);
     }
 
     const totalCost = assignments.reduce((sum, assignment) => sum + assignment.cost, 0);
@@ -150,12 +176,22 @@ export class GreedyProblemScheduler {
   private chooseBestCandidate(
     readyTasks: Task[],
     memberLoad: Record<string, number>,
+    memberTimelines: Record<string, Array<string | null>>,
+    projectLoad: Record<string, number>,
     alreadyCompleted: Set<string>,
-    sprintPathCostByTask: Map<string, number>,
+    taskFinishTimeByTask: Map<string, number>,
     sprintNumber: number,
-    sprintMaxPath: number | undefined
+    sprintMaxPath: number | undefined,
+    sprintTimelineLength: number
   ): Candidate | null {
-    let best: Candidate | null = null;
+    // First, compute a member-independent score for each task and collect feasible members.
+    type TaskFeasible = {
+      task: Task;
+      score: number;
+      feasibleMembers: Member[];
+    };
+
+    const candidates: TaskFeasible[] = [];
 
     for (const task of readyTasks) {
       const lockedMemberUsername = this.getLockedMemberUsername(task);
@@ -165,6 +201,7 @@ export class GreedyProblemScheduler {
         ? this.members.filter((member) => member.trelloUsername === lockedMemberUsername)
         : this.members;
 
+      const feasibleMembers: Member[] = [];
       for (const member of candidateMembers) {
         const capacityLimit = this.getMemberEffectiveSprintLimit(member, sprintNumber, sprintMaxPath);
         const used = memberLoad[member.trelloUsername] ?? 0;
@@ -172,68 +209,129 @@ export class GreedyProblemScheduler {
           continue;
         }
 
-        const sprintPathCost = this.computeSprintPathCost(task, alreadyCompleted, sprintPathCostByTask);
-        if (sprintMaxPath !== undefined && sprintPathCost > sprintMaxPath) {
+        const placement = this.findEarliestPlacement(
+          task,
+          member,
+          memberTimelines[member.trelloUsername],
+          alreadyCompleted,
+          taskFinishTimeByTask,
+          sprintTimelineLength
+        );
+        if (!placement) {
           continue;
         }
 
-        const score = this.computeTaskMemberScore(task, used, capacityLimit, lockedMemberUsername !== null);
-        const current: Candidate = { task, member, score, sprintPathCost };
+        feasibleMembers.push(member);
+      }
 
-        if (!best || this.compareCandidates(current, best) > 0) {
-          best = current;
+      if (feasibleMembers.length === 0) {
+        continue; // no member can take this task in this sprint
+      }
+
+      // Compute task-level score (member-independent). Exclude fitScore and lockedTaskBonus.
+      const priority = this.getTaskPriority(this.requireTaskName(task));
+      let score = 0;
+      score += priority.successorCount * this.options.successorWeight;
+      score += priority.longestDepthToLeaf * this.options.depthWeight;
+      score += getTaskRemainingWork(task) / 1000;
+
+      candidates.push({ task, score, feasibleMembers });
+    }
+
+    if (candidates.length === 0) {
+      return null;
+    }
+
+    // Choose best task by score. Use existing tie-breakers: smaller remaining work, then name.
+    candidates.sort((a, b) => {
+      if (a.score !== b.score) return a.score - b.score;
+      const aWork = getTaskRemainingWork(a.task);
+      const bWork = getTaskRemainingWork(b.task);
+      if (aWork !== bWork) return aWork - bWork;
+      const nameCmp = this.requireTaskName(b.task).localeCompare(this.requireTaskName(a.task));
+      if (nameCmp !== 0) return nameCmp;
+      return 0;
+    });
+
+    const bestTaskFeasible = candidates[candidates.length - 1];
+
+    // For the chosen task, pick the member who can start earlier. Tie-breakers: lower memberLoad,
+    // then lower accumulated project load, then username.
+    const task = bestTaskFeasible.task;
+    let bestStartTime = Number.POSITIVE_INFINITY;
+    let bestMemberLoad = Number.POSITIVE_INFINITY;
+    let bestProjectLoad = Number.POSITIVE_INFINITY;
+    const bestMembers: Member[] = [];
+
+    for (const member of bestTaskFeasible.feasibleMembers) {
+      const placement = this.findEarliestPlacement(
+        task,
+        member,
+        memberTimelines[member.trelloUsername],
+        alreadyCompleted,
+        taskFinishTimeByTask,
+        sprintTimelineLength
+      );
+      if (!placement) {
+        continue;
+      }
+
+      const { startTime: start } = placement;
+      const load = memberLoad[member.trelloUsername] ?? 0;
+      const candidateProjectLoad = projectLoad[member.trelloUsername] ?? 0;
+
+      if (start < bestStartTime) {
+        bestStartTime = start;
+        bestMemberLoad = load;
+        bestProjectLoad = candidateProjectLoad;
+        bestMembers.length = 0;
+        bestMembers.push(member);
+      } else if (start === bestStartTime) {
+        if (load < bestMemberLoad) {
+          bestMemberLoad = load;
+          bestProjectLoad = candidateProjectLoad;
+          bestMembers.length = 0;
+          bestMembers.push(member);
+        } else if (load === bestMemberLoad) {
+          if (candidateProjectLoad < bestProjectLoad) {
+            bestMemberLoad = load;
+            bestProjectLoad = candidateProjectLoad;
+            bestMembers.length = 0;
+            bestMembers.push(member);
+          } else if (candidateProjectLoad === bestProjectLoad) {
+            bestMembers.push(member);
+          }
         }
       }
     }
 
-    return best;
+    if (bestMembers.length === 0) return null;
+
+    const bestMember = bestMembers[Math.floor(Math.random() * bestMembers.length)];
+
+    const bestPlacement = this.findEarliestPlacement(
+      task,
+      bestMember,
+      memberTimelines[bestMember.trelloUsername],
+      alreadyCompleted,
+      taskFinishTimeByTask,
+      sprintTimelineLength
+    );
+
+    if (!bestPlacement) {
+      return null;
+    }
+
+    return {
+      task,
+      member: bestMember,
+      score: bestTaskFeasible.score,
+      sprintStartTime: bestPlacement.startTime,
+      sprintFinishTime: bestPlacement.finishTime,
+    };
   }
 
-  private computeTaskMemberScore(
-    task: Task,
-    usedCapacity: number,
-    capacityLimit: number,
-    isLockedTask: boolean
-  ): number {
-    const taskRemainingWork = getTaskRemainingWork(task);
-    const priority = this.getTaskPriority(this.requireTaskName(task));
-    const remainingAfter = capacityLimit - (usedCapacity + taskRemainingWork);
-    const fitScore = capacityLimit === 0 ? 0 : 1 - remainingAfter / capacityLimit;
-
-    let score = 0;
-    score += priority.successorCount * this.options.successorWeight;
-    score += priority.longestDepthToLeaf * this.options.depthWeight;
-    score += fitScore * this.options.fitWeight;
-
-    if (isLockedTask) {
-      score += this.options.lockedTaskBonus;
-    }
-
-    score += taskRemainingWork / 1000;
-
-    return score;
-  }
-
-  private compareCandidates(a: Candidate, b: Candidate): number {
-    if (a.score !== b.score) {
-      return a.score - b.score;
-    }
-
-    const aTaskRemainingWork = getTaskRemainingWork(a.task);
-    const bTaskRemainingWork = getTaskRemainingWork(b.task);
-    if (aTaskRemainingWork !== bTaskRemainingWork) {
-      return aTaskRemainingWork - bTaskRemainingWork;
-    }
-
-    const bTaskName = this.requireTaskName(b.task);
-    const aTaskName = this.requireTaskName(a.task);
-    const taskNameCompare = bTaskName.localeCompare(aTaskName);
-    if (taskNameCompare !== 0) {
-      return taskNameCompare;
-    }
-
-    return b.member.trelloUsername.localeCompare(a.member.trelloUsername);
-  }
+  
 
   private requireTaskName(task: Task): string {
     if (!task.name) {
@@ -282,31 +380,81 @@ export class GreedyProblemScheduler {
     return sprintNumber === 1 ? this.options.firstSprintMaxPath : this.options.maxPath;
   }
 
+  private getSprintTimelineLength(sprintNumber: number): number {
+    const sprintMaxPath = this.getSprintMaxPath(sprintNumber);
+    if (sprintMaxPath !== undefined) {
+      return sprintMaxPath;
+    }
+
+    return Math.max(
+      ...this.members.map((member) => this.getMemberEffectiveSprintLimit(member, sprintNumber, sprintMaxPath))
+    );
+  }
+
   private getMaxMemberLimitAcrossSprints(member: Member): number {
     const firstSprintLimit = this.getMemberEffectiveSprintLimit(member, 1, this.options.firstSprintMaxPath);
     const regularSprintLimit = this.getMemberEffectiveSprintLimit(member, 2, this.options.maxPath);
     return Math.max(firstSprintLimit, regularSprintLimit);
   }
 
-  private computeSprintPathCost(
+  private findEarliestPlacement(
     task: Task,
+    member: Member,
+    memberTimeline: Array<string | null>,
     alreadyCompleted: Set<string>,
-    sprintPathCostByTask: Map<string, number>
-  ): number {
-    let bestPredecessorCostInSprint = 0;
+    taskFinishTimeByTask: Map<string, number>,
+    sprintTimelineLength: number
+  ): Placement | null {
+    const taskRemainingWork = getTaskRemainingWork(task);
+    if (taskRemainingWork > sprintTimelineLength) {
+      return null;
+    }
+
+    let earliestStart = 0;
 
     for (const predecessorName of task.predecessors) {
       if (alreadyCompleted.has(predecessorName)) {
         continue;
       }
 
-      const predecessorCostInSprint = sprintPathCostByTask.get(predecessorName) ?? 0;
-      if (predecessorCostInSprint > bestPredecessorCostInSprint) {
-        bestPredecessorCostInSprint = predecessorCostInSprint;
+      const predecessorFinishTime = taskFinishTimeByTask.get(predecessorName);
+      if (predecessorFinishTime === undefined) {
+        return null;
+      }
+
+      if (predecessorFinishTime > earliestStart) {
+        earliestStart = predecessorFinishTime;
       }
     }
 
-    return getTaskRemainingWork(task) + bestPredecessorCostInSprint;
+    for (let startTime = earliestStart; startTime <= sprintTimelineLength - taskRemainingWork; startTime++) {
+      const finishTime = startTime + taskRemainingWork;
+      let fits = true;
+
+      for (let slot = startTime; slot < finishTime; slot++) {
+        if (memberTimeline[slot] !== null) {
+          fits = false;
+          break;
+        }
+      }
+
+      if (fits) {
+        return { member, startTime, finishTime };
+      }
+    }
+
+    return null;
+  }
+
+  private reserveTimelineSlots(
+    memberTimeline: Array<string | null>,
+    startTime: number,
+    finishTime: number,
+    taskName: string
+  ): void {
+    for (let slot = startTime; slot < finishTime; slot++) {
+      memberTimeline[slot] = taskName;
+    }
   }
 
   private validateInput(): void {

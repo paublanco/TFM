@@ -819,7 +819,7 @@ export class TrelloTasks {
 
     try {
       console.log('Initializing Trello connection...');
-      const boardName = process.env.TRELLO_BOARD_NAME;
+      const boardName = "Grup Proves";  // process.env.TRELLO_BOARD_NAME;
       if (!boardName) {
         throw new Error('TRELLO_BOARD_NAME env variable is required for TrelloTasks.test');
       }
@@ -922,7 +922,7 @@ export class TrelloTasks {
       tasks.pendingTasks.forEach(task => task.assigned = null); // ignore current assignments for testing
       tasks.maxPath = 16;
       console.log("Tasks: ", tasks);
-      const res = ProblemSolver.solveProblem(tasks);
+      const res = await ProblemSolver.solveProblem(tasks);
       console.log("Solution: ", res);
     } catch (error) {
       console.error('Error during test:', error instanceof Error ? error.message : String(error));
@@ -939,5 +939,5 @@ export class TrelloTasks {
 
 // Run test if this file is executed directly
 if (require.main === module) {
-  TrelloTasks.testGreedy();
+  TrelloTasks.test();
 }

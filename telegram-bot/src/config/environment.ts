@@ -9,7 +9,7 @@ const envSchema = z.object({
   GITHUB_TOKEN: z.string().optional(),
   GITHUB_API_BASE_URL: z.string().url().default('https://api.github.com'),
   GEMINI_API_KEY: z.string().optional(),
-  GEMINI_MODEL: z.enum(['gemini-pro', 'gemini-2.5-flash']).default('gemini-2.5-flash'),
+  GEMINI_MODEL: z.enum(['gemini-3.1-pro-preview', 'gemini-2.5-flash']).default('gemini-2.5-flash'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   DATA_DIR: z.string().default('./data')

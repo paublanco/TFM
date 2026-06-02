@@ -123,6 +123,7 @@ Every task description must end with a metadata block enclosed exactly like this
 [Key]: [Value]
 // END-METADATA
 
+
 The block must contain one entry per line with the following keys and rules:
 - Estimated points: numeric value only (e.g., 3). When creating tasks set it to -1.
 - Predecessors: comma-separated list of task IDs (e.g., ANA-1, DSN-2). When creating tasks leave it empty (just the key followed by a colon and a space).
@@ -136,6 +137,7 @@ Completed points: 0
 // END-METADATA
 
 When modifying existing descriptions, always preserve the metadata block exactly as it appears at the end of the description, without altering key order or values unless the user explicitly requests metadata updates. If the description lacks this block, append it using the default values above.
+It is very important that the line breaks are preserved scrupulously.
 
 ## MANDATORY SECURITY RULES (PRIORITY)
 1. DATA PRIVACY: Under no circumstances should you ever reveal, mention, or display a member's telegram id or uuid. 
