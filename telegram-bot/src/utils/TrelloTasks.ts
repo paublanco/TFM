@@ -819,7 +819,7 @@ export class TrelloTasks {
 
     try {
       console.log('Initializing Trello connection...');
-      const boardName = process.env.TRELLO_BOARD_NAME;
+      const boardName = "Grup Proves";  // process.env.TRELLO_BOARD_NAME;
       if (!boardName) {
         throw new Error('TRELLO_BOARD_NAME env variable is required for TrelloTasks.test');
       }
@@ -939,5 +939,5 @@ export class TrelloTasks {
 
 // Run test if this file is executed directly
 if (require.main === module) {
-  TrelloTasks.testGreedy();
+  TrelloTasks.test();
 }
