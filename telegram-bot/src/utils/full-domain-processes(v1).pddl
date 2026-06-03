@@ -15,7 +15,6 @@
         (assigned ?t - task ?s - student)
         (sprint-active)
         
-        ;; NOU: Etiqueta per saber qui s'ha de reiniciar la motxilla
         (needs-reset ?s - student)
     )
 
@@ -26,6 +25,10 @@
         (student-capacity ?s - student)
         (student-points-spent ?s - student)
         (sprint-count)
+
+        ;; NOVES FUNCIONS PER CONTROLAR EL TEMPS DEL SPRINT
+        (sprint-length)            ;; La llargada màxima permesa (constant)
+        (sprint-time-elapsed)      ;; El rellotge del sprint actual (dinàmic)
     )
 
     ;; --- LÒGICA D'SPRINT ---
@@ -36,14 +39,20 @@
         :effect (and 
             (sprint-active)
             (increase (sprint-count) 1)
-            ;; Ara fem un forall lògic (que no falla a l'ENHSP)
+            (assign (sprint-time-elapsed) 0) ;; <--- NOU: El rellotge del sprint comença a 0
             (forall (?s - student)
                 (needs-reset ?s)
             )
         )
     )
 
-    ;; NOVA ACCIÓ: Cada estudiant posa la seva motxilla a 0
+    ;; NOU PROCÉS: Fa avançar el rellotge de l'sprint de forma contínua
+    (:process sprint-timer
+        :parameters ()
+        :precondition (sprint-active)
+        :effect (increase (sprint-time-elapsed) (* #t 1.0))
+    )
+
     (:action reset-capacity
         :parameters (?s - student)
         :precondition (and 
@@ -71,13 +80,18 @@
         :parameters (?t - task ?s - student)
         :precondition (and
             (sprint-active)
-            (not (needs-reset ?s)) ;; <--- NOU: Cal haver fet el reset abans d'agafar feina
+            (not (needs-reset ?s))
             (not-started ?t)
             (free ?s)
             (forall (?dep - task)
                 (or (not (depends-on ?t ?dep)) (completed ?dep))
             )
+            ;; Restricció de capacitat (Story Points)
             (<= (+ (student-points-spent ?s) (task-cost ?t)) (student-capacity ?s))
+
+            ;; NOU: LA REGLA D'OR DEL TEMPS MÀXIM
+            ;; El moment de l'sprint en què estem + el que trigarà la tasca no pot superar la llargada del sprint
+            (<= (+ (sprint-time-elapsed) (task-cost ?t)) (sprint-length))
         )
         :effect (and
             (not (not-started ?t))
@@ -101,6 +115,8 @@
             (executing ?t)
             (assigned ?t ?s)
             (>= (time-spent ?t) (task-cost ?t))
+            ;; Seguretat addicional: No es pot tancar la tasca si ens hem passat del límit
+            (<= (sprint-time-elapsed) (sprint-length))
         )
         :effect (and
             (not (executing ?t))
