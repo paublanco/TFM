@@ -83,7 +83,11 @@ export class PDDLProblemGenerator {
         // const command = `java -Xmx4g -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -h hmrp -delta 1.0 -sp "${resultPath}"`;
         // const command = `java -jar "${jarPath}" enhsp -o "${domainPath}" -f "${problemPath}" -s WAStar -wh 1.0 -h blind -d 1.0 -sp "${resultPath}"`;
 
-        const { stdout } = await execAsync(command);
+        const { stdout, stderr } = await execAsync(command);
+
+        if (stderr) {
+            console.error('Error occurred while solving PDDL problem:', stderr);
+        }
 
         return stdout;
     }
@@ -93,7 +97,13 @@ export class PDDLProblemGenerator {
 // Test function to run from command line
 async function testPDDL() {
     // const res = await PDDLProblemGenerator.solvePDDLByFiles('full-problem.pddl', 'full-domain.pddl', "plan.txt");
-    const res = await PDDLProblemGenerator.solvePDDLByFiles('pau-trello-problem.pddl', 'full-domain.pddl', "plan-test.txt");
+    // Original
+    // const res = await PDDLProblemGenerator.solvePDDLByFiles('pau-trello-problem.pddl', 'full-domain.pddl', "plan-test.txt");
+
+    // const res = await PDDLProblemGenerator.solvePDDLByFiles('full-domain-global-capacity-no-process.pddl', 'full-problem-global-capacity-no-process.pddl', "plan-test.txt");
+    // const res = await PDDLProblemGenerator.solvePDDLByFiles('full-domain-processes(v1).pddl', 'full-problem-processes.pddl', "plan-test.txt");
+    const res = await PDDLProblemGenerator.solvePDDLByFiles('dom.pddl', 'dom-prob.pddl', "plan-test.txt");
+
     console.log(res);
 }
 
