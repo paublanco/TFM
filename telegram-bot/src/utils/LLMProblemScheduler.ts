@@ -37,10 +37,15 @@ export class LLMProblemScheduler {
 
         const agent = new LLMSprintPlannerAgent({
             apiKey: env.GEMINI_API_KEY,
-            model: env.GEMINI_MODEL // 'gemini-3.1-pro-preview'
+            // model: 'gemini-3.1-pro-preview'
+            model: env.GEMINI_MODEL
         });
 
+        const startTime = Date.now();
         const response: LLMOutput = await agent.solve(this.problem);
+        const endTime = Date.now();
+        const duration = endTime - startTime;
+        console.log(`LLM solver execution time: ${duration}ms (${(duration / 1000).toFixed(3)}s)`);            
 
         if (response.error) {
             throw new Error(response.error);

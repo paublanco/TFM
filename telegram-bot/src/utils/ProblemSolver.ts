@@ -20,7 +20,13 @@ export class ProblemSolver {
     public static async solveProblem(problem: ProblemInfo, solver: 'greedy' | 'llm' = 'greedy', options?: Partial<SchedulerOptions>): Promise<SolverSolution> {
         if (solver === 'greedy') {
             const scheduler = new GreedyProblemScheduler(problem, options);
+
+            const startTime = Date.now();
             const solution = scheduler.solve();
+            const endTime = Date.now();
+            const duration = endTime - startTime;
+            console.log(`Eager solver execution time: ${duration}ms (${(duration / 1000).toFixed(3)}s)`);            
+
             return this.toLegacySolution(problem, solution);
         }
         
