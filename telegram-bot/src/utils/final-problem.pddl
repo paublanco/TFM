@@ -1,0 +1,145 @@
+(define (problem plan_1)
+  (:domain student-sprints-discrete)
+
+  (:objects
+    AN-1 AN-2 AN-3 AN-4 AN-5 AN-6 
+    DS-1 DS-2 DS-3 DS-4 DS-5 DS-6 
+    DEV-1 DEV-2 DEV-3 DEV-4 DEV-5 DEV-6 DEV-7 
+    TST-1 TST-2 TST-3 TST-4 TST-5 TST-6 
+    DOC-1 DOC-2 DOC-3 DOC-4 DOC-5 DOC-6 - task
+    paublanco pauupc - student
+  )
+
+  (:init
+    ;; ==========================================
+    ;; TASK STATUS (STATE, COST, AND TIME)
+    ;; ==========================================
+
+    ;; --- AN (Analysis) ---
+    (not-started AN-1) (= (task-cost AN-1) 5) (= (time-spent AN-1) 0)
+    (not-started AN-2) (= (task-cost AN-2) 5) (= (time-spent AN-2) 0)
+    (not-started AN-3) (= (task-cost AN-3) 5) (= (time-spent AN-3) 0)
+    (not-started AN-4) (= (task-cost AN-4) 5) (= (time-spent AN-4) 0)
+    (not-started AN-5) (= (task-cost AN-5) 5) (= (time-spent AN-5) 0)
+    (not-started AN-6) (= (task-cost AN-6) 5) (= (time-spent AN-6) 0)
+
+    ; ;; --- DS (Design) ---
+    (not-started DS-1) (= (task-cost DS-1) 5) (= (time-spent DS-1) 0)
+    (not-started DS-2) (= (task-cost DS-2) 5) (= (time-spent DS-2) 0)
+    (not-started DS-3) (= (task-cost DS-3) 5) (= (time-spent DS-3) 0)
+    (not-started DS-4) (= (task-cost DS-4) 5) (= (time-spent DS-4) 0)
+    (not-started DS-5) (= (task-cost DS-5) 5) (= (time-spent DS-5) 0)
+    (not-started DS-6) (= (task-cost DS-6) 5) (= (time-spent DS-6) 0)
+
+    ; ;; --- DEV (Development) ---
+    (not-started DEV-1) (= (task-cost DEV-1) 8) (= (time-spent DEV-1) 0)
+    (not-started DEV-2) (= (task-cost DEV-2) 8) (= (time-spent DEV-2) 0)
+    (not-started DEV-3) (= (task-cost DEV-3) 8) (= (time-spent DEV-3) 0)
+    (not-started DEV-4) (= (task-cost DEV-4) 8) (= (time-spent DEV-4) 0)
+    (not-started DEV-5) (= (task-cost DEV-5) 8) (= (time-spent DEV-5) 0)
+    (not-started DEV-6) (= (task-cost DEV-6) 8) (= (time-spent DEV-6) 0)
+    (not-started DEV-7) (= (task-cost DEV-7) 8) (= (time-spent DEV-7) 0)
+
+    ; ;; --- TST (Testing) ---
+    (not-started TST-1) (= (task-cost TST-1) 3) (= (time-spent TST-1) 0)
+    (not-started TST-2) (= (task-cost TST-2) 3) (= (time-spent TST-2) 0)
+    (not-started TST-3) (= (task-cost TST-3) 3) (= (time-spent TST-3) 0)
+    (not-started TST-4) (= (task-cost TST-4) 3) (= (time-spent TST-4) 0)
+    (not-started TST-5) (= (task-cost TST-5) 3) (= (time-spent TST-5) 0)
+    (not-started TST-6) (= (task-cost TST-6) 3) (= (time-spent TST-6) 0)
+
+    ; ;; --- DOC (Documentation) ---
+    (not-started DOC-1) (= (task-cost DOC-1) 3) (= (time-spent DOC-1) 0)
+    (not-started DOC-2) (= (task-cost DOC-2) 3) (= (time-spent DOC-2) 0)
+    (not-started DOC-3) (= (task-cost DOC-3) 3) (= (time-spent DOC-3) 0)
+    (not-started DOC-4) (= (task-cost DOC-4) 3) (= (time-spent DOC-4) 0)
+    (not-started DOC-5) (= (task-cost DOC-5) 3) (= (time-spent DOC-5) 0)
+    (not-started DOC-6) (= (task-cost DOC-6) 3) (= (time-spent DOC-6) 0)
+
+
+    ;; ==========================================
+    ;; STUDENT DATA
+    ;; ==========================================
+    (= (student-capacity paublanco) 20)
+    (= (student-capacity pauupc) 20)
+    
+    (free paublanco)
+    (free pauupc)
+
+    ;; ==========================================
+    ;; DEPENDENCIES (Ordered by dependent task)
+    ;; ==========================================
+    
+    ;; Dependencies for AN (All depend on AN-1)
+    (depends-on AN-2 AN-1)
+    (depends-on AN-3 AN-1)
+    (depends-on AN-4 AN-1)
+    (depends-on AN-5 AN-1)
+    (depends-on AN-6 AN-1)
+    
+    ; ;; Dependencies for DS
+    (depends-on DS-1 AN-1) (depends-on DS-1 AN-3) (depends-on DS-1 AN-6)
+    (depends-on DS-2 AN-2) (depends-on DS-2 AN-4) (depends-on DS-2 AN-5)
+    (depends-on DS-3 AN-1) (depends-on DS-3 AN-3) (depends-on DS-3 AN-5)
+    (depends-on DS-4 DS-3)
+    (depends-on DS-5 DS-3)
+    (depends-on DS-6 AN-1) (depends-on DS-6 AN-6) (depends-on DS-6 DS-1)
+    
+    ; ;; Dependencies for DEV
+    (depends-on DEV-1 DS-1) (depends-on DEV-1 DS-6)
+    (depends-on DEV-2 DS-3)
+    (depends-on DEV-3 DS-2)
+    (depends-on DEV-4 DS-4) (depends-on DEV-4 DEV-1)
+    (depends-on DEV-5 DS-6)
+    (depends-on DEV-6 DS-1) (depends-on DEV-6 DS-5)
+    (depends-on DEV-7 DEV-1) (depends-on DEV-7 DEV-2) (depends-on DEV-7 DEV-3) 
+    (depends-on DEV-7 DEV-4) (depends-on DEV-7 DEV-5) (depends-on DEV-7 DEV-6)
+
+    ; ;; Dependencies for TST
+    (depends-on TST-1 DEV-1)
+    (depends-on TST-2 DEV-2)
+    (depends-on TST-3 DEV-3)
+    (depends-on TST-4 DEV-4)
+    (depends-on TST-5 DEV-5)
+    (depends-on TST-6 DEV-6) (depends-on TST-6 DEV-7)
+
+    ; ;; Dependencies for DOC
+    (depends-on DOC-1 AN-1)
+    (depends-on DOC-2 AN-1) (depends-on DOC-2 AN-2) (depends-on DOC-2 DOC-1)
+    (depends-on DOC-3 DEV-3)
+    (depends-on DOC-4 DEV-6)
+    (depends-on DOC-5 DEV-7)
+    (depends-on DOC-6 DEV-1) (depends-on DOC-6 DEV-2) (depends-on DOC-6 DEV-3) 
+    (depends-on DOC-6 DEV-4) (depends-on DOC-6 DEV-5) (depends-on DOC-6 DEV-6) 
+    (depends-on DOC-6 DEV-7)
+
+
+    ;; ==========================================
+    ;; SPRINT CONFIGURATION
+    ;; ==========================================
+    (= (sprint-length) 28)
+    (= (sprint-count) 0)
+  )
+
+  (:goal
+    (and
+      (completed AN-1) (completed AN-2) (completed AN-3) 
+      (completed AN-4) (completed AN-5) (completed AN-6)
+
+      (completed DS-1) (completed DS-2) (completed DS-3) 
+      (completed DS-4) (completed DS-5) (completed DS-6)
+
+      (completed DEV-1) (completed DEV-2) (completed DEV-3) 
+      (completed DEV-4) (completed DEV-5) (completed DEV-6) 
+      (completed DEV-7)
+
+      (completed TST-1) (completed TST-2) (completed TST-3) 
+      (completed TST-4) (completed TST-5) (completed TST-6)
+
+      (completed DOC-1) (completed DOC-2) (completed DOC-3) 
+      (completed DOC-4) (completed DOC-5) (completed DOC-6)
+    )
+  )
+
+  (:metric minimize (sprint-count))
+)
