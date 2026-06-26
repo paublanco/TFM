@@ -1,7 +1,7 @@
 import { ProblemInfo, Task } from './TrelloTasks';
-import { GreedyProblemScheduler } from './GreedyProblemScheduler';
+import { GreedyScheduler } from './GreedyProblemScheduler';
 import { ProblemSolution, SchedulerOptions, SprintPlan, TaskAssignment } from './ProblemSolverTypes';
-import { LLMProblemScheduler } from './LLMProblemScheduler';
+import { LLMScheduler } from './LLMProblemScheduler';
 
 export interface Sprint {
     sprintNumber: number;
@@ -19,12 +19,18 @@ export interface SolverSolution {
 export class ProblemSolver {
     public static async solveProblem(problem: ProblemInfo, solver: 'greedy' | 'llm' = 'greedy', options?: Partial<SchedulerOptions>): Promise<SolverSolution> {
         if (solver === 'greedy') {
-            const scheduler = new GreedyProblemScheduler(problem, options);
+            const scheduler = new GreedyScheduler(problem, options);
+
+            const startTime = Date.now();
             const solution = scheduler.solve();
+            const endTime = Date.now();
+            const duration = endTime - startTime;
+            console.log(`Eager solver execution time: ${duration}ms (${(duration / 1000).toFixed(3)}s)`);            
+
             return this.toLegacySolution(problem, solution);
         }
         
-        const scheduler = new LLMProblemScheduler(problem);
+        const scheduler = new LLMScheduler(problem);
         const solution = await scheduler.solve();
         return this.toLegacySolution(problem, solution);
     }
@@ -33,7 +39,7 @@ export class ProblemSolver {
         problem: ProblemInfo,
         options?: Partial<SchedulerOptions>
     ): ProblemSolution {
-        const scheduler = new GreedyProblemScheduler(problem, options);
+        const scheduler = new GreedyScheduler(problem, options);
         return scheduler.solve();
     }
 

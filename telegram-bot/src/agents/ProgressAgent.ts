@@ -1,6 +1,6 @@
 import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
-import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
+import { ILLMResponse, LLMAgent, LLMProvider } from '../llm/LLM';
 import type { ProjectProgress } from '../project/Project';
 
 // TODO: a first option for the project finished should be added, but we don't have this information now in the ProjectProgress
@@ -75,7 +75,7 @@ Evaluate these options strictly in order. As soon as one option applies, stop an
 </progress>
 `;
 
-export class ProgressAgent extends LLM {
+export class ProgressAgent extends LLMAgent {
   constructor(config: GeminiConfig, provider?: LLMProvider, systemPrompt: string = SYSTEM_PROMPT) {
     const resolvedProvider = provider ?? new Gemini(config);
     super({ systemPrompt }, resolvedProvider);

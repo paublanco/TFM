@@ -24,7 +24,7 @@ interface Placement {
   finishTime: number;
 }
 
-export class GreedyProblemScheduler {
+export class GreedyScheduler {
   private readonly tasks: Task[];
   private readonly members: Member[];
   private readonly options: SchedulerOptions;

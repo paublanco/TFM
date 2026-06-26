@@ -1,6 +1,6 @@
 import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
-import { ILLMResponse, LLM, LLMProvider, LLMThreadHistoryMessage } from '../llm/LLM';
+import { ILLMResponse, LLMAgent, LLMProvider, LLMThreadHistoryMessage } from '../llm/LLM';
 
 export type INTENTIONS = 'CONFIGURATION' | 'PLANNING' | 'GITHUB' | 'OTHER';
 
@@ -73,7 +73,7 @@ If the intention is OTHER, totally remove the <courtesy_message> section from th
 `;
 
 
-export class IntentionAgent extends LLM {
+export class IntentionAgent extends LLMAgent {
   constructor(config: GeminiConfig, provider?: LLMProvider, systemPrompt: string = SYSTEM_PROMPT) {
     const resolvedProvider = provider ?? new Gemini(config);
     super({ systemPrompt }, resolvedProvider);

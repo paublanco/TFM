@@ -1,6 +1,6 @@
 import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
-import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
+import { ILLMResponse, LLMAgent, LLMProvider } from '../llm/LLM';
 import { IMCPProvider } from '../llm/MCPProvider';
 import { TrelloMCPProvider } from '../llm/TrelloMCPProvider';
 import { GitHubMCP } from '../utils/GitHubMCP';
@@ -140,7 +140,7 @@ Rules:
 - Never include internal metadata outside these tags.
 `;
 
-export class GitHubAgent extends LLM {
+export class GitHubAgent extends LLMAgent {
   private trelloMCP: IMCPProvider | null = null;
   private githubMCP: GitHubMCP | null = null;
   private readonly mcpInitialization: Promise<void>;

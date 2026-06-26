@@ -1,13 +1,13 @@
 import { logger } from '../config/logger';
 import { GeminiConfig } from '../llm/Gemini';
-import { ILLMResponse, LLM, LLMProvider, LLMThreadHistoryMessage } from '../llm/LLM';
+import { ILLMResponse, LLMAgent, LLMProvider, LLMThreadHistoryMessage } from '../llm/LLM';
 import { IMCPProvider } from '../llm/MCPProvider';
 import { TrelloMCPProvider } from '../llm/TrelloMCPProvider';
 import { ProjectData, ProjectUserData, userDataToSafeLLMUserData } from '../project/types';
 
 
 
-export class TasksAgent extends LLM {
+export class TasksAgent extends LLMAgent {
   private trelloMCP: IMCPProvider | null = null;
   private trelloInitialization: Promise<void>;
 

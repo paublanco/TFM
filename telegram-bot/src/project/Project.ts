@@ -57,8 +57,8 @@ export interface ProjectProgress {
   sprintsNeededToFinish?: number;
 }
 
-type GreedyPlanningState = 'idle' | 'running' | 'awaiting_confirmation';
-type GreedySolveResult = 'completed' | 'awaiting_confirmation';
+type PlanningState = 'idle' | 'running' | 'awaiting_confirmation';
+type SchedulerResult = 'completed' | 'awaiting_confirmation';
 
 export class Project {
   private static readonly GREEDY_CONFIRMATION_TIMEOUT_MS = 5 * 60 * 1000;
@@ -78,7 +78,7 @@ export class Project {
   // private pddlAgent: PDDLExtractorAgent | null = null;
   private languageAgent: GeneralLanguageAgent | null = null;
   private pendingGreedyPlanConfirmation: PendingGreedyPlanConfirmation | null = null;
-  private greedyPlanningState: GreedyPlanningState = 'idle';
+  private greedyPlanningState: PlanningState = 'idle';
 
   private constructor(projectData: ProjectData) {
     this.projectData = {
@@ -861,14 +861,14 @@ export class Project {
     });
   }
 
-  private async solvePlanGreedy(
+  private async prepareScheduling(
     ctx: Context,
     chatId: number,
     messageId: number | undefined,
     sanitizedText: string,
     solver: 'greedy' | 'llm' = 'greedy',
     assignmentDecision?: 'keep' | 'ignore'
-  ): Promise<GreedySolveResult> {
+  ): Promise<SchedulerResult> {
     if (!this.languageAgent) {
       await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
       return 'completed';
@@ -925,7 +925,7 @@ export class Project {
         return 'awaiting_confirmation';
       }
 
-      msg = await this.continueGreedyPlanning(
+      msg = await this.continueScheduling(
         ctx,
         chatId,
         sanitizedText,
@@ -1111,7 +1111,7 @@ export class Project {
       const trelloTasks = new TrelloTasks();
       try {
         await trelloTasks.initialize(configuredBoardName);
-        await this.continueGreedyPlanning(
+        await this.continueScheduling(
           ctx,
           pending.chatId,
           pending.sanitizedText,
@@ -1160,7 +1160,7 @@ export class Project {
     };
   }
 
-  private async continueGreedyPlanning(
+  private async continueScheduling(
     ctx: Context,
     chatId: number,
     sanitizedText: string,
@@ -1189,7 +1189,7 @@ export class Project {
     const res = await ProblemSolver.solveProblem(tasks, solver);
     // console.log(JSON.stringify(res, null, 2));
     msg = await this.sayInChat("The plan has been computed. I'm going to reflect it in the Trello board.", sanitizedText, ctx, chatId, msg);
-    const sprintsCreated = await trelloTasks.applyGreedyPlan(res, this.projectData.currentSprint ?? 1);
+    const sprintsCreated = await trelloTasks.applyScheduledPlan(res, this.projectData.currentSprint ?? 1);
     await trelloTasks.cleanLists();
     msg = await this.sayInChat(`I've finished the planification and updated the Trello board. Created ${sprintsCreated} sprint(s) with assigned tasks. Please review them in Trello.`, sanitizedText, ctx, chatId, msg);
     return msg;
@@ -1395,7 +1395,7 @@ Available commands:
     this.greedyPlanningState = 'running';
 
     try {
-      const result = await this.solvePlanGreedy(
+      const result = await this.prepareScheduling(
         ctx,
         chatId,
         undefined,

@@ -26,7 +26,7 @@ export interface LLMThreadHistoryMessage {
   reply_to_id: number | null;
 }
 
-export class LLM {
+export class LLMAgent {
   protected systemPrompt: string;
   protected totalTokensUsed: number = 0;
   protected provider: LLMProvider;
