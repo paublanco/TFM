@@ -1,6 +1,6 @@
 import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
-import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
+import { ILLMResponse, LLMAgent, LLMProvider } from '../llm/LLM';
 
 export interface LLMInput {
   maxPath: number;
@@ -109,7 +109,7 @@ If planning is impossible:
 - Do not include markdown fences, explanations, or any text outside the JSON.
 `;
 
-export class LLMSprintPlannerAgent extends LLM {
+export class LLMSprintPlannerAgent extends LLMAgent {
   constructor(config: GeminiConfig, provider?: LLMProvider, systemPrompt: string = SYSTEM_PROMPT) {
     const resolvedProvider = provider ?? new Gemini(config);
     super({ systemPrompt }, resolvedProvider);

@@ -1,6 +1,6 @@
 import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
-import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
+import { ILLMResponse, LLMAgent, LLMProvider } from '../llm/LLM';
 
 
 const SYSTEM_PROMPT = `
@@ -39,7 +39,7 @@ Your task is to reformulate the content provided in "<message>" to deliver it ef
 </user_prompt>`;
 
 
-export class GeneralLanguageAgent extends LLM {
+export class GeneralLanguageAgent extends LLMAgent {
   constructor(config: GeminiConfig, provider?: LLMProvider, systemPrompt: string = SYSTEM_PROMPT) {
     const resolvedProvider = provider ?? new Gemini(config);
     super({ systemPrompt }, resolvedProvider);

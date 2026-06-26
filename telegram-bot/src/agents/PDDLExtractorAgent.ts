@@ -1,6 +1,6 @@
 import { logger } from '../config/logger';
 import { Gemini, GeminiConfig } from '../llm/Gemini';
-import { ILLMResponse, LLM, LLMProvider } from '../llm/LLM';
+import { ILLMResponse, LLMAgent, LLMProvider } from '../llm/LLM';
 import { IMCPProvider } from '../llm/MCPProvider';
 import { TrelloMCPProvider } from '../llm/TrelloMCPProvider';
 
@@ -103,7 +103,7 @@ OUTPUT RULES
 `;
 
 
-export class PDDLExtractorAgent extends LLM {
+export class PDDLExtractorAgent extends LLMAgent {
   private trelloMCP: IMCPProvider | null = null;
   private trelloInitialization: Promise<void>;
 

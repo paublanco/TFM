@@ -3,7 +3,7 @@ import { LLMSprintPlannerAgent, type LLMInput, type LLMOutput } from '../agents/
 import { ProblemSolution, SprintPlan, TaskAssignment } from "./ProblemSolverTypes";
 import { ProblemInfo } from "./TrelloTasks";
 
-export class LLMProblemScheduler {
+export class LLMScheduler {
     problem: LLMInput;
 
     constructor(problem: ProblemInfo) {

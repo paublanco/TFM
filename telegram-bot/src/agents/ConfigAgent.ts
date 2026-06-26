@@ -1,7 +1,7 @@
 import { Gemini, GeminiConfig } from '../llm/Gemini';
 import { logger } from '../config/logger';
 import { ProjectData, ProjectUserData, userDataToSafeLLMUserData } from '../project/types';
-import { ILLMResponse, LLM, LLMProvider, LLMThreadHistoryMessage } from '../llm/LLM';
+import { ILLMResponse, LLMAgent, LLMProvider, LLMThreadHistoryMessage } from '../llm/LLM';
 
 export interface TrelloUpdate {
   uuid: string;
@@ -171,7 +171,7 @@ If no configuration fields need changes, omit the <configuration_updates> sectio
  * ConfigAgent extends LLM with project-specific functionality
  * Provides methods to ask questions with project context
  */
-export class ConfigAgent extends LLM {
+export class ConfigAgent extends LLMAgent {
   constructor(config: GeminiConfig, provider?: LLMProvider) {
     const resolvedProvider = provider ?? new Gemini(config);
     super({ systemPrompt: SYSTEM_PROMPT }, resolvedProvider);

@@ -546,7 +546,7 @@ export class TrelloTasks {
     }
   }
 
-  async applyGreedyPlan(res: SolverSolution, firstSprint = 1): Promise<number> {
+  async applyScheduledPlan(res: SolverSolution, firstSprint = 1): Promise<number> {
     if (!this.trelloMCP) {
       throw new Error('Trello MCP not initialized. Call initialize() first.');
     }
