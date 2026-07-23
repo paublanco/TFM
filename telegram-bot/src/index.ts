@@ -1,5 +1,6 @@
 import { env } from './config/environment';
 import { logger } from './config/logger';
+import { configureApp } from './config/startup';
 import { ChatBot } from './bot/ChatBot';
 import { Project } from './project/Project';
 
@@ -55,6 +56,9 @@ process.once('SIGTERM', () => {
       process.exit(1);
     });
 });
+
+// One-time startup configuration (must run before any Project is constructed)
+configureApp();
 
 // Start the application
 startBots().catch(error => {

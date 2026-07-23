@@ -1,6 +1,6 @@
 import { ILLMResponse, LLMProvider } from './LLM';
 import { logger } from '../config/logger';
-import { IMCPProvider } from './MCPProvider';
+import { executeMCPTool, IMCPProvider, mergeToolRegistries, normalizeSchemaForGemini } from './MCPProvider';
 
 export interface GeminiConfig {
   apiKey: string;
@@ -73,18 +73,15 @@ export class Gemini implements LLMProvider {
    */
   private async callGeminiAPI(userPrompt: string, systemPrompt: string, mcps?: IMCPProvider[]): Promise<ILLMResponse> {
     try {
-      // Build tools array from MCP providers
-      const geminiTools: any[] = [];
-      const toolRegistry = new Map<string, { client: any; toolName: string }>();
-
-      if (mcps && mcps.length > 0) {
-        for (const mcp of mcps) {
-          geminiTools.push(...mcp.tools);
-          for (const [toolName, toolRef] of mcp.toolRegistry.entries()) {
-            toolRegistry.set(toolName, toolRef);
-          }
-        }
-      }
+      // Build tools array from MCP providers, normalizing each tool's schema to what
+      // Gemini's function calling supports (see normalizeSchemaForGemini)
+      const geminiTools: any[] = (mcps ?? []).flatMap(mcp =>
+        mcp.tools.map(tool => ({
+          ...tool,
+          parameters: normalizeSchemaForGemini(tool.parameters)
+        }))
+      );
+      const toolRegistry = mergeToolRegistries(mcps ?? []);
 
       // Get the generative model with system instruction
       const modelConfig: any = { 
@@ -119,36 +116,12 @@ export class Gemini implements LLMProvider {
 
           logger.debug(`Gemini requested tool: ${name}`, { args });
 
-          const target = toolRegistry.get(name);
-          if (!target) {
-            logger.warn(`Unknown tool requested: ${name}`);
-            functionResponses.push({
-              functionResponse: {
-                name,
-                response: {
-                  output: `Unknown tool: ${name}`,
-                },
-              },
-            });
-            continue;
-          }
-
-          // Call the MCP tool
-          const mcpResult = await target.client.callTool({
-            name: target.toolName,
-            arguments: args as any,
-          });
-
-          const toolOutput = mcpResult.content
-            .map((c: any) => (c.type === "text" ? c.text : ""))
-            .join("\n");
-          
-          // logger.debug(`Tool response: ${name}`, toolOutput);
+          const { output } = await executeMCPTool(toolRegistry, name, args);
 
           functionResponses.push({
             functionResponse: {
               name,
-              response: { output: toolOutput },
+              response: { output },
             },
           });
         }
