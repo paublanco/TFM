@@ -6,22 +6,44 @@ Infraestructura para soporte de múltiples proveedores de Language Learning Mode
 
 - **LLM.ts**: Clase base que delega en un proveedor (`LLMProvider`)
 - **Gemini.ts**: Implementación concreta de `LLMProvider` para Google Gemini API
+- **Claude.ts**: Implementación concreta de `LLMProvider` para Anthropic Claude API
+- **ProviderRegistry.ts**: `LLMProviderRegistry` decide qué proveedor (Gemini o Claude) usa cada agente, con un proveedor por defecto y excepciones por agente
 - **ConfigAgent.ts**: LLM con contexto de proyecto (usa un proveedor intercambiable)
 
 ## Uso
 
 ### Configuración
 
-1. Instala las dependencias necesarias para Gemini:
+1. Instala las dependencias necesarias:
 ```bash
-npm install @google/generative-ai
+npm install @google/generative-ai @anthropic-ai/sdk
 ```
 
 2. Configura las variables de entorno en tu archivo `.env`:
 ```env
 GEMINI_API_KEY=your-api-key-here
 GEMINI_MODEL=gemini-pro
+CLAUDE_API_KEY=your-api-key-here
+CLAUDE_MODEL=claude-sonnet-5
+LLM_PROVIDER=gemini
 ```
+
+### Selección de proveedor por agente
+
+`llmProviderRegistry` es una instancia única compartida por toda la app. Por defecto todos los agentes usan `LLM_PROVIDER`; se pueden registrar excepciones por agente:
+
+```typescript
+import { llmProviderRegistry } from './llm';
+
+llmProviderRegistry.setException('github', 'claude'); // el GitHubAgent usará Claude
+llmProviderRegistry.removeException('github');          // vuelve a usar el proveedor por defecto
+
+// Obtener la instancia concreta de un proveedor (compartida/cacheada), ignorando
+// la configuración de excepciones/por defecto:
+const claude = llmProviderRegistry.getProvider('claude');
+```
+
+**Importante — esto NO es "en caliente" para proyectos/chats ya cargados.** Cada `Project` resuelve el proveedor de sus 8 agentes una única vez, en su constructor, y las instancias de `Project` se cachean en memoria para siempre (`Project.projectsById`) una vez cargadas (al arrancar, vía `Project.initialize()`, o de forma perezosa en el primer mensaje de un chat). Llamar a `setException`/`removeException` cambia qué proveedor recibirán los `Project` que se construyan **a partir de ese momento**, pero no tiene ningún efecto sobre chats cuyo `Project` ya estaba cacheado — ese chat seguirá usando el proveedor que se resolvió cuando se construyó, indefinidamente, hasta que el proceso se reinicie. Para que un cambio de excepción afecte a un chat concreto, hoy por hoy hace falta reiniciar el proceso.
 
 ### Inicialización
 

@@ -2,6 +2,7 @@ import { env } from '../config/environment';
 import { LLMSprintPlannerAgent, type LLMInput, type LLMOutput } from '../agents/SprintPlanningAgent';
 import { ProblemSolution, SprintPlan, TaskAssignment } from "./ProblemSolverTypes";
 import { ProblemInfo } from "./TrelloTasks";
+import { llmProviderRegistry } from '../llm/ProviderRegistry';
 
 export class LLMScheduler {
     problem: LLMInput;
@@ -31,15 +32,15 @@ export class LLMScheduler {
     }
 
     public async solve(): Promise<ProblemSolution> {
-        if (!env.GEMINI_API_KEY) {
-            throw new Error('GEMINI_API_KEY is required to use the LLM problem scheduler');
+        const provider = llmProviderRegistry.resolveProvider('sprintPlanner');
+        if (!provider) {
+            throw new Error('No LLM provider is configured to use the LLM problem scheduler');
         }
 
-        const agent = new LLMSprintPlannerAgent({
-            apiKey: env.GEMINI_API_KEY,
-            // model: 'gemini-3.1-pro-preview'
-            model: env.GEMINI_MODEL
-        });
+        const agent = new LLMSprintPlannerAgent(
+            { apiKey: env.GEMINI_API_KEY ?? '', model: env.GEMINI_MODEL },
+            provider
+        );
 
         const startTime = Date.now();
         const response: LLMOutput = await agent.solve(this.problem);

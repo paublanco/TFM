@@ -18,6 +18,7 @@ import { getTaskRemainingWork } from '../utils/TaskWork';
 import { SprintsAgent } from '../agents/SprintsAgent';
 import { GitHubAgent } from '../agents/GitHubAgent';
 import { ProgressAgent } from '../agents/ProgressAgent';
+import { llmProviderRegistry } from '../llm/ProviderRegistry';
 
 export interface MentionThreadMessage {
   chat_id: number;
@@ -88,27 +89,43 @@ export class Project {
       currentDayInSprint: projectData.currentDayInSprint
     };
 
-    // Initialize Gemini LLM if API key is provided
-    if (env.GEMINI_API_KEY) {
-      const config = {
-        apiKey: env.GEMINI_API_KEY,
-        model: env.GEMINI_MODEL
-      };
-      this.configAgent = new ConfigAgent(config);
-      this.intentionAgent = new IntentionAgent(config);
-      this.planningAgent = new PlanningAgent(config);
-      this.sprintsAgent = new SprintsAgent(config);
-      this.githubAgent = new GitHubAgent(config);
-      this.progressAgent = new ProgressAgent(config);
-      // this.pddlAgent = new PDDLExtractorAgent(config);
-      this.languageAgent = new GeneralLanguageAgent(config);
+    // Instantiate each agent with the provider resolved by the LLM provider registry
+    // (per-agent default/exception configuration). The legacy Gemini config below is
+    // only used as a fallback shape when no explicit provider is passed to an agent -
+    // it is never read here since a provider is always resolved explicitly. The apiKey
+    // is intentionally left invalid (rather than env.GEMINI_API_KEY) so that if a future
+    // call site ever omits the resolved provider, the accidental fallback to Gemini fails
+    // loudly instead of silently succeeding with a real key.
+    const legacyConfig = { apiKey: '', model: env.GEMINI_MODEL };
 
-      logger.debug('Project agents initialized', {
-        projectId: projectData.id,
-        hasGitHubAgent: this.githubAgent !== null,
-        hasProgressAgent: this.progressAgent !== null
-      });
-    }
+    const configProvider = llmProviderRegistry.resolveProvider('config');
+    this.configAgent = configProvider ? new ConfigAgent(legacyConfig, configProvider) : null;
+
+    const intentionProvider = llmProviderRegistry.resolveProvider('intention');
+    this.intentionAgent = intentionProvider ? new IntentionAgent(legacyConfig, intentionProvider) : null;
+
+    const planningProvider = llmProviderRegistry.resolveProvider('planning');
+    this.planningAgent = planningProvider ? new PlanningAgent(legacyConfig, planningProvider) : null;
+
+    const sprintsProvider = llmProviderRegistry.resolveProvider('sprints');
+    this.sprintsAgent = sprintsProvider ? new SprintsAgent(legacyConfig, sprintsProvider) : null;
+
+    const githubProvider = llmProviderRegistry.resolveProvider('github');
+    this.githubAgent = githubProvider ? new GitHubAgent(legacyConfig, githubProvider) : null;
+
+    const progressProvider = llmProviderRegistry.resolveProvider('progress');
+    this.progressAgent = progressProvider ? new ProgressAgent(legacyConfig, progressProvider) : null;
+
+    // this.pddlAgent = new PDDLExtractorAgent(legacyConfig);
+
+    const languageProvider = llmProviderRegistry.resolveProvider('language');
+    this.languageAgent = languageProvider ? new GeneralLanguageAgent(legacyConfig, languageProvider) : null;
+
+    logger.debug('Project agents initialized', {
+      projectId: projectData.id,
+      hasGitHubAgent: this.githubAgent !== null,
+      hasProgressAgent: this.progressAgent !== null
+    });
 
     // Register this project instance globally
     Project.projectsById.set(projectData.id, this);
@@ -341,7 +358,7 @@ export class Project {
       }, 6000);
 
       if (!this.configAgent || !this.intentionAgent) {
-        await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+        await ctx.telegram.sendMessage(chatId, 'The core assistant is not configured for this project.', {
           reply_parameters: { message_id: messageId }
         });
         return;
@@ -577,7 +594,7 @@ export class Project {
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
     if (!this.configAgent) {
-      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+      await ctx.telegram.sendMessage(chatId, 'The configuration assistant is not configured for this project.', {
         reply_parameters: { message_id: messageId }
       });
       return;
@@ -731,7 +748,7 @@ export class Project {
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
     if (!this.planningAgent) {
-      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+      await ctx.telegram.sendMessage(chatId, 'The planning assistant is not configured for this project.', {
         reply_parameters: { message_id: messageId }
       });
       return;
@@ -771,7 +788,7 @@ export class Project {
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
     if (!this.sprintsAgent) {
-      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+      await ctx.telegram.sendMessage(chatId, 'The sprints assistant is not configured for this project.', {
         reply_parameters: { message_id: messageId }
       });
       return;
@@ -837,7 +854,7 @@ export class Project {
     threadHistory?: LLMThreadHistoryMessage[]
   ): Promise<void> {
     if (!this.githubAgent) {
-      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', {
+      await ctx.telegram.sendMessage(chatId, 'The GitHub assistant is not configured for this project.', {
         reply_parameters: { message_id: messageId }
       });
       return;
@@ -870,7 +887,7 @@ export class Project {
     assignmentDecision?: 'keep' | 'ignore'
   ): Promise<SchedulerResult> {
     if (!this.languageAgent) {
-      await ctx.telegram.sendMessage(chatId, 'LLM is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
+      await ctx.telegram.sendMessage(chatId, 'The language assistant is not configured for this project.', messageId ? { reply_parameters: { message_id: messageId } } : {});
       return 'completed';
     }
 
@@ -1304,7 +1321,7 @@ Available commands:
 
     if (!this.githubAgent) {
       if (ctx) {
-        await ctx.reply("LLM is not configured");
+        await ctx.reply("The GitHub assistant is not configured");
       }
       return '';
     }
@@ -1418,8 +1435,8 @@ Available commands:
     const commitPrompt = "Analyze GitHub commits since the last reviewed commit (githubLastCommitSha) and update progress of the Trello Tasks accordingly. Return a clear and concise output indicating how many new commits have been found and what changes have been made in the Trello board.";
     const commitMsg = await this.handleCommits(undefined, commitPrompt);
     // Then inform about the progress
-    if (!this.progressAgent) {
-      await this.sendProactiveMessage('LLM is not configured for this project.');
+    if (!this.progressAgent || !this.languageAgent) {
+      await this.sendProactiveMessage('The progress assistant is not configured for this project.');
       return;
     }
 

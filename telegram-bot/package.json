@@ -25,6 +25,8 @@
   "author": "Pau Blanco",
   "license": "MIT",
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.113.0",
+    "@delorenj/mcp-server-trello": "^1.8.0",
     "@google/generative-ai": "^0.24.1",
     "@modelcontextprotocol/sdk": "^1.27.0",
     "better-sqlite3": "^12.8.0",
@@ -39,5 +41,8 @@
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
     "typescript": "^5.3.3"
+  },
+  "allowScripts": {
+    "better-sqlite3@12.8.0": true
   }
 }
