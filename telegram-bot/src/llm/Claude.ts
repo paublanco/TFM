@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { ILLMResponse, LLMProvider } from './LLM';
 import { logger } from '../config/logger';
-import { executeMCPTool, IMCPProvider, mergeToolRegistries } from './MCPProvider';
+import { runAgenticLoop, IMCPProvider, mergeToolRegistries } from './MCPProvider';
 
 export interface ClaudeConfig {
   apiKey: string;
@@ -68,43 +68,42 @@ export class Claude implements LLMProvider {
     inputTokens += response.usage.input_tokens;
     outputTokens += response.usage.output_tokens;
 
-    // Handle tool calls in a loop
-    while (response.stop_reason === 'tool_use') {
-      const toolUseBlocks = response.content.filter(
-        (block): block is Anthropic.ToolUseBlock => block.type === 'tool_use'
-      );
-      logger.debug(`Pending tool_use blocks: ${toolUseBlocks.length}`);
+    // Handle tool calls using the shared agentic loop driver
+    response = await runAgenticLoop<Anthropic.Message, Anthropic.ToolUseBlock, Anthropic.ToolResultBlockParam>(
+      'Claude',
+      response,
+      toolRegistry,
+      {
+        getToolRequests: (res) =>
+          res.stop_reason === 'tool_use'
+            ? res.content.filter((block): block is Anthropic.ToolUseBlock => block.type === 'tool_use')
+            : [],
+        extractReq: (toolUse) => ({ name: toolUse.name, args: toolUse.input }),
+        formatRes: (toolUse, output, isError) => ({
+          type: 'tool_result',
+          tool_use_id: toolUse.id,
+          content: output,
+          is_error: isError
+        }),
+        sendToolResponses: async (prevResponse, toolResults) => {
+          messages.push({ role: 'assistant', content: prevResponse.content });
+          messages.push({ role: 'user', content: toolResults });
 
-      messages.push({ role: 'assistant', content: response.content });
+          logger.debug('Sending tool results to Claude');
+          const nextResponse = await this.client.messages.create({
+            model: this.model,
+            max_tokens: DEFAULT_MAX_TOKENS,
+            system: systemPrompt,
+            messages,
+            ...(claudeTools.length > 0 ? { tools: claudeTools } : {})
+          });
 
-      const toolResults: Anthropic.ToolResultBlockParam[] = await Promise.all(
-        toolUseBlocks.map(async (toolUse): Promise<Anthropic.ToolResultBlockParam> => {
-          logger.debug(`Claude requested tool: ${toolUse.name}`, { input: toolUse.input });
-
-          const { output, isError } = await executeMCPTool(toolRegistry, toolUse.name, toolUse.input);
-
-          return {
-            type: 'tool_result',
-            tool_use_id: toolUse.id,
-            content: output,
-            is_error: isError
-          };
-        })
-      );
-
-      messages.push({ role: 'user', content: toolResults });
-
-      logger.debug('Sending tool results to Claude');
-      response = await this.client.messages.create({
-        model: this.model,
-        max_tokens: DEFAULT_MAX_TOKENS,
-        system: systemPrompt,
-        messages,
-        ...(claudeTools.length > 0 ? { tools: claudeTools } : {})
-      });
-      inputTokens += response.usage.input_tokens;
-      outputTokens += response.usage.output_tokens;
-    }
+          inputTokens += nextResponse.usage.input_tokens;
+          outputTokens += nextResponse.usage.output_tokens;
+          return nextResponse;
+        }
+      }
+    );
 
     const textBlock = response.content.find(
       (block): block is Anthropic.TextBlock => block.type === 'text'

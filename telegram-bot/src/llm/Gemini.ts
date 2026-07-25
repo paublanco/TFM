@@ -1,6 +1,7 @@
+import { EnhancedGenerateContentResponse, FunctionCall, FunctionResponsePart } from '@google/generative-ai';
 import { ILLMResponse, LLMProvider } from './LLM';
 import { logger } from '../config/logger';
-import { executeMCPTool, IMCPProvider, mergeToolRegistries, normalizeSchemaForGemini } from './MCPProvider';
+import { runAgenticLoop, IMCPProvider, mergeToolRegistries, normalizeSchemaForGemini } from './MCPProvider';
 
 export interface GeminiConfig {
   apiKey: string;
@@ -103,36 +104,27 @@ export class Gemini implements LLMProvider {
       let result = await chat.sendMessage(userPrompt);
       let response = result.response;
 
-      // Handle tool calls in a loop
-      let functionCalls = response.functionCalls();
-      while (functionCalls && functionCalls.length > 0) {
-        logger.debug(`Pending functionCalls: ${functionCalls.length}`);
-
-        // Process all function calls and collect responses
-        const functionResponses: any[] = [];
-        
-        for (const functionCall of functionCalls) {
-          const { name, args } = functionCall;
-
-          logger.debug(`Gemini requested tool: ${name}`, { args });
-
-          const { output } = await executeMCPTool(toolRegistry, name, args);
-
-          functionResponses.push({
+      // Handle tool calls using the shared agentic loop driver
+      response = await runAgenticLoop<EnhancedGenerateContentResponse, FunctionCall, FunctionResponsePart>(
+        'Gemini',
+        response,
+        toolRegistry,
+        {
+          getToolRequests: (res) => res.functionCalls() || [],
+          extractReq: (call) => ({ name: call.name, args: call.args }),
+          formatRes: (call, output) => ({
             functionResponse: {
-              name,
+              name: call.name,
               response: { output },
             },
-          });
+          }),
+          sendToolResponses: async (_prevResponse, functionResponses) => {
+            logger.debug(`Sending result to Gemini`);
+            const nextResult = await chat.sendMessage(functionResponses);
+            return nextResult.response;
+          }
         }
-
-        // Send all tool responses back to the chat in a single message
-        logger.debug(`Sending result to Gemini`); 
-        result = await chat.sendMessage(functionResponses);
-
-        response = result.response;
-        functionCalls = response.functionCalls();
-      }
+      );
 
       // Extract token usage information
       const usageMetadata = response.usageMetadata || {};
