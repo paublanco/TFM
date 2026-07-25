@@ -179,3 +179,73 @@ export async function executeMCPTool(
     };
   }
 }
+
+/**
+ * Execute multiple tool calls, in the order requested, and map their results.
+ * Shared by all LLMProviders to handle tool executions consistently.
+ *
+ * Runs sequentially rather than concurrently: the model may request several
+ * tool calls in one turn expecting them to run in order (e.g. one call's
+ * side effect being read by the next), so we preserve that ordering instead
+ * of racing them.
+ */
+export async function executeTools<TToolReq, TToolRes>(
+  providerName: string,
+  requests: TToolReq[],
+  toolRegistry: Map<string, { client: Client; toolName: string }>,
+  extractReq: (req: TToolReq) => { name: string; args: any },
+  formatRes: (req: TToolReq, output: string, isError: boolean) => TToolRes
+): Promise<TToolRes[]> {
+  const results: TToolRes[] = [];
+  for (const req of requests) {
+    const { name, args } = extractReq(req);
+    logger.debug(`${providerName} requested tool: ${name}`, { args });
+    const { output, isError } = await executeMCPTool(toolRegistry, name, args);
+    results.push(formatRes(req, output, isError));
+  }
+  return results;
+}
+
+export interface AgenticLoopDriver<TResponse, TToolReq, TToolRes> {
+  getToolRequests: (response: TResponse) => TToolReq[];
+  extractReq: (req: TToolReq) => { name: string; args: any };
+  formatRes: (req: TToolReq, output: string, isError: boolean) => TToolRes;
+  /**
+   * Sends the tool results back to the underlying API and returns the next response.
+   * This is the expected place for provider-specific side effects that `runAgenticLoop`
+   * itself doesn't know about, e.g. appending to a message history array or accumulating
+   * token usage - `runAgenticLoop` only threads the returned TResponse through the loop.
+   */
+  sendToolResponses: (response: TResponse, toolResponses: TToolRes[]) => Promise<TResponse>;
+}
+
+/**
+ * High-level driver that handles the complete agentic loop (tool calls, execution, sending back responses)
+ * until the LLM stops asking for tools. Shared across LLM providers.
+ */
+export async function runAgenticLoop<TResponse, TToolReq, TToolRes>(
+  providerName: string,
+  initialResponse: TResponse,
+  toolRegistry: Map<string, { client: Client; toolName: string }>,
+  driver: AgenticLoopDriver<TResponse, TToolReq, TToolRes>
+): Promise<TResponse> {
+  let response = initialResponse;
+  let toolRequests = driver.getToolRequests(response);
+
+  while (toolRequests.length > 0) {
+    logger.debug(`Pending tool calls: ${toolRequests.length}`);
+
+    const toolResponses = await executeTools(
+      providerName,
+      toolRequests,
+      toolRegistry,
+      driver.extractReq,
+      driver.formatRes
+    );
+
+    response = await driver.sendToolResponses(response, toolResponses);
+    toolRequests = driver.getToolRequests(response);
+  }
+
+  return response;
+}
